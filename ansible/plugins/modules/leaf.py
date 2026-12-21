@@ -14,7 +14,7 @@ description:
   is reused when present.
 - A subject common name that is a dotted host name is always included as a DNS SAN.
 - The certificate is re-issued when the request changes or it enters its renewal window (30 days, or the
-  last third of a shorter lifetime).
+  last third of a shorter lifetime), or at once with O(force).
 - 'Runs the smallca binary on the target host, which is usually the control node through C(delegate_to:
   localhost).'
 options:
@@ -58,11 +58,13 @@ options:
     description: Certificate then intermediate, what a server presents.
     type: path
   kty:
-    description: Key type for a new key. smallca's default is EC.
+    description: Key type for a new key. smallca's default is EC. AKP (RFC 9964) is opt-in post-quantum
+      ML-DSA signing.
     type: str
     choices:
     - EC
     - RSA
+    - AKP
   crv:
     description: EC curve for a new key.
     type: str
@@ -76,10 +78,22 @@ options:
     - 2048
     - 3072
     - 4096
+  alg:
+    description: ML-DSA parameter set (FIPS 204) for a new AKP key. Default ML-DSA-65.
+    type: str
+    choices:
+    - ML-DSA-44
+    - ML-DSA-65
+    - ML-DSA-87
   not_after:
     description: Validity as a duration (V(90d), V(10y), V(36h)) or an RFC 3339 time. Capped at the issuer's
       expiry. smallca's default is V(90d).
     type: str
+  force:
+    description: Re-issue the certificate now even if the existing one would be kept. The key is reused.
+      The task then reports changed on every run, so set it for a one-off re-issue, not permanently.
+    type: bool
+    default: false
   smallca_path:
     description: Path to the smallca binary, or a name looked up in PATH.
     type: path
@@ -207,7 +221,7 @@ ARGUMENT_SPEC = {
     },
     'kty': {
         'type': 'str',
-        'choices': ['EC', 'RSA'],
+        'choices': ['EC', 'RSA', 'AKP'],
     },
     'crv': {
         'type': 'str',
@@ -217,8 +231,16 @@ ARGUMENT_SPEC = {
         'type': 'int',
         'choices': [2048, 3072, 4096],
     },
+    'alg': {
+        'type': 'str',
+        'choices': ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'],
+    },
     'not_after': {
         'type': 'str',
+    },
+    'force': {
+        'type': 'bool',
+        'default': False,
     },
     'smallca_path': {
         'type': 'path',
@@ -239,7 +261,9 @@ FLAGS = [
     ('kty', '--kty', 'str'),
     ('crv', '--crv', 'str'),
     ('size', '--size', 'int'),
+    ('alg', '--alg', 'str'),
     ('not_after', '--not-after', 'str'),
+    ('force', '--force', 'bool'),
 ]
 
 

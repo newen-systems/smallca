@@ -93,7 +93,8 @@ for the second, and keep the two smallca tasks between them.
   (`ipa ca-add`). Pass `--path-len 1` if you need them; the root must allow 2 or more
   (the default is 2).
 - `--permitted-dns example.test` adds a critical name constraint so the realm CA can
-  only issue for that domain.
+  only issue for that domain. It also excludes every IP address. If FreeIPA issues
+  certificates with IP SANs, add `--permitted-ip` with those ranges.
 
 ## Check
 

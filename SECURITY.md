@@ -27,7 +27,8 @@ certificate and key you name, as the client would.
 - **A CSR choosing its own profile.** `intermediate sign` copies only the subject and
   public key. Path length, key usage and name constraints come from your flags. CSRs
   with an invalid signature, weak keys (RSA under 2048 bits, curves other than P-256
-  and P-384), unknown critical extensions, or trailing data are rejected.
+  and P-384; ML-DSA-44, -65 and -87 are accepted), unknown critical extensions, or
+  trailing data are rejected.
 - **Silent replacement of trusted material.** CA keys are never overwritten. A changed
   root subject or a mismatched intermediate is an error, not a re-issue.
 - **A root key on the signing host's disk.** `--root-key` reads a pipe, so the key can
@@ -47,7 +48,10 @@ certificate and key you name, as the client would.
   because their consumers need them in clear. Protect them with file permissions,
   encryption at rest or your secret manager.
 - **Revocation.** smallca publishes no CRL or OCSP. Limit exposure with short leaf
-  lifetimes and `--permitted-dns` name constraints.
+  and intermediate lifetimes and critical name constraints (`--permitted-dns`, which
+  also excludes every IP address unless you pass `--permitted-ip` or `--allow-any-ip`).
+  URI and email names are not constrained. For an online issuer, see
+  `docs/howto/step-ca-pairing.md`.
 - **Weak passwords.** Any non-empty password up to 4096 bytes is accepted. Use a long
   random one.
 

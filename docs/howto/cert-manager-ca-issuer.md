@@ -20,7 +20,8 @@ Sealed Secrets) or create the Secret from `issuing.crt` and `issuing.key` direct
 
 `--permitted-dns` limits the intermediate to names under `example.test`. A certificate
 it issues for any other name fails verification everywhere, even if cert-manager signs
-it.
+it. smallca also excludes every IP address, so Certificates with `ipAddresses` need
+`--permitted-ip` with their ranges (for example `--permitted-ip 192.0.2.0/24`).
 
 ## 2. Apply the Secret and the issuer
 

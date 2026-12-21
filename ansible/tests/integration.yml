@@ -14,6 +14,34 @@
       loop_control:
         loop_var: pass
 
+    - name: Read the leaf before a forced re-issue
+      ansible.builtin.slurp:
+        src: "{{ w }}/api.key"
+      register: key_before
+
+    - name: Force re-issues a leaf that would be kept
+      newen_systems.smallca.leaf:
+        issuer_cert: "{{ w }}/issuing.crt"
+        issuer_key: "{{ w }}/issuing.key"
+        subject: api.example.test
+        san: [192.0.2.50]
+        cert_out: "{{ w }}/api.crt"
+        key_out: "{{ w }}/api.key"
+        fullchain_out: "{{ w }}/api-fullchain.pem"
+        force: true
+      register: forced
+
+    - name: Read the key after the forced re-issue
+      ansible.builtin.slurp:
+        src: "{{ w }}/api.key"
+      register: key_after
+
+    - name: Assert force changed the certificate and kept the key
+      ansible.builtin.assert:
+        that:
+          - forced is changed
+          - key_before.content == key_after.content
+
     - name: Check mode reports a new leaf and writes nothing
       newen_systems.smallca.leaf:
         issuer_cert: "{{ w }}/issuing.crt"

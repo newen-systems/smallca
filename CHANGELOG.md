@@ -6,6 +6,40 @@ All notable changes to smallca are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `--permitted-ip` and `--excluded-ip` (CIDR, repeatable) on `intermediate create` and
+  `intermediate sign`, in the same critical name-constraint extension as
+  `--permitted-dns`. `certificate inspect` shows permitted and excluded IP ranges. The
+  `intermediate` and `intermediate_sign` Ansible modules take `permitted_ip`,
+  `excluded_ip` and `allow_any_ip`.
+- `docs/howto/step-ca-pairing.md`: smallca as the offline root for step-ca, with a
+  90-day name-constrained intermediate, matching step-ca policy, DNS-01 only, renewal
+  and expiry monitoring, and a client enforcement check.
+
+- Opt-in post-quantum signing: `--kty AKP` with `--alg ML-DSA-44|ML-DSA-65|ML-DSA-87`
+  (RFC 9964 names, default `ML-DSA-65`) on `root create`, `intermediate create`,
+  `leaf create` and `csr create`, and ML-DSA CSRs in `leaf sign` and `intermediate sign`. Uses Go's `crypto/mldsa`. The defaults
+  (EC, RSA 3072) are unchanged. The Ansible modules take `kty: AKP` and `alg`.
+  See `docs/howto/post-quantum.md` for the clients tested.
+- `leaf create --force` and `leaf sign --force` re-issue a leaf now, even when the
+  existing certificate is still valid and would be kept. `leaf create` keeps the key.
+  The `leaf` and `leaf_sign` Ansible modules take `force: true`.
+- README FAQ: Authority Key Identifier and Python 3.13 strict verification, forcing a
+  re-issue, atomic writes and container mounts, and passing the password in automation.
+
+### Changed
+
+- `--permitted-dns` without an IP flag now also excludes every IP address (0.0.0.0/0
+  and ::/0), because a DNS constraint alone let the CA issue for any IP. The JSON
+  output reports `"ip_constraints_defaulted": true`. Pass `--permitted-ip` for the
+  ranges you issue IP SANs in, or `--allow-any-ip` for the old behaviour.
+  `--excluded-ip` with `--permitted-dns` needs one of those two, because exclusions
+  alone would allow every other address. An existing
+  intermediate made by an earlier smallca is kept on re-run, with a warning, and is
+  never re-issued silently: move it aside (create) or delete it (sign) to re-issue.
+- Building from source needs Go 1.27.1 or later (`go.mod` pins toolchain go1.27.5).
+
 ## [0.1.1] - 2026-11-18
 
 ### Fixed

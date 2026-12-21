@@ -50,7 +50,7 @@ re-run, and a binary you can also run by hand.
 ## Requirements
 
 - Linux, macOS or Windows on amd64 or arm64.
-- Go 1.26 or later only if you build from source.
+- Go 1.27 or later only if you build from source.
 
 ## Install
 
@@ -106,7 +106,8 @@ See `ansible/README.md` for every module.
   an existing intermediate that fails a check is an error.
 - A certificate is re-issued when the request changes, the issuer changes, or it is
   inside its renewal window: 30 days before expiry, or the last third of its lifetime
-  if that is shorter. Leaf keys are reused until you delete them.
+  if that is shorter. Leaf keys are reused until you delete them. `leaf create --force`
+  and `leaf sign --force` re-issue a leaf now regardless.
 - Every file is written atomically. Keys are mode 0600, certificates 0644.
 - Each certificate's expiry is capped at its issuer's.
 - The root can stay in a secret manager: `--root-cert` and `--root-key` accept a pipe or
@@ -116,9 +117,63 @@ See `ansible/README.md` for every module.
 - smallca opens a network connection only when you pass `--url` (to `certificate inspect`,
   `certificate verify` or `mtls verify`). Issuing and signing never touch the network.
 
+## FAQ
+
+**Do issued certificates carry an Authority Key Identifier (Python 3.13 strict
+verification)?** Yes. Every certificate smallca signs carries an Authority Key
+Identifier equal to its issuer's Subject Key Identifier (when the issuer has one, as
+every smallca CA does; an issuer made elsewhere without one gives leaves without an
+Authority Key Identifier), and every CA certificate carries a Subject Key Identifier. A self-signed root has no Authority Key Identifier,
+which strict verification accepts. A root, intermediate and leaf chain passes
+`openssl verify -x509_strict`, the OpenSSL check that Python 3.13 enables by default
+(`ssl.VERIFY_X509_STRICT`).
+
+**How do I issue a certificate now, before its renewal window?** Pass `--force` to
+`leaf create` or `leaf sign`. The leaf is re-issued with a new serial and the same key;
+delete the `--key-out` file as well to get a new key. The Ansible modules
+`leaf` and `leaf_sign` take `force: true` for the same. Without `--force`, a certificate
+is also re-issued when the request changes (subject, SANs, purpose, key or issuer) or
+when its file is deleted. CA certificates have no `--force`: a root is never replaced,
+and an intermediate that fails a check must be moved aside first.
+
+**Every file is written atomically: do containers pick up the change at once?** The
+new file replaces the old one in a single rename, so a reader never sees half a file.
+The rename gives the file a new inode, so:
+
+- A mounted directory (`-v /certs:/certs`) shows the new file at once.
+- A single mounted file (`-v /certs/web.crt:/etc/web.crt`) keeps showing the old
+  file until the container restarts, because the mount follows the old inode. Mount the
+  directory instead.
+
+Either way, most servers (nginx, Java services) read a certificate at start, so reload or
+restart the service after a change. `"changed": true` in the output tells automation when.
+
+**Can the password be piped in, and what is the safest way to automate it?** Yes, with
+exactly one of `--password-stdin`, `--password-fd N` or `--password-file FILE`. There is
+deliberately no argument or environment variable for it, so it never shows in `ps` or
+`/proc/<pid>/environ`. Trailing newlines (LF or CRLF) are trimmed, so a password cannot
+end in one. The safest form keeps the password
+off disk by piping it straight from a secret manager:
+
+```sh
+vault kv get -field=password kv/smallca/example/runtime \
+  | smallca root create --root-dir root --subject "CN=Example Root" --password-stdin
+```
+
+In Ansible, pass it with the task's `stdin:` and `no_log: true`. The password protects
+only the root key: intermediate and leaf keys are written unencrypted (mode 0600) because
+their consumers need them in clear, so protect those files with permissions or a secret
+store.
+
+**Can smallca issue post-quantum certificates?** Yes, opt in with `--kty AKP`
+(RFC 9964, `--alg ML-DSA-44|ML-DSA-65|ML-DSA-87`, default `ML-DSA-65`). The defaults
+stay EC and RSA, because few clients accept ML-DSA yet. See `docs/howto/post-quantum.md` for what has been tested.
+
 ## Out of scope
 
-- Revocation (CRL, OCSP), ACME and any network service.
+- Revocation (CRL, OCSP), ACME and any network service. For ACME, pair smallca with
+  step-ca: `docs/howto/step-ca-pairing.md`. Without ACME, use cert-manager's CA Issuer
+  (`docs/howto/cert-manager-ca-issuer.md`) or `leaf create` from a timer.
 - Talking to secret managers itself: their own CLIs fetch the key and smallca reads the pipe.
 - Hardware keys (PKCS#11, KMS).
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
@@ -43,6 +44,8 @@ type CertView struct {
 	URIs           []string `json:"uris,omitempty"`
 	PermittedDNS   []string `json:"permitted_dns,omitempty"`
 	ExcludedDNS    []string `json:"excluded_dns,omitempty"`
+	PermittedIP    []string `json:"permitted_ip,omitempty"`
+	ExcludedIP     []string `json:"excluded_ip,omitempty"`
 	SubjectKeyID   string   `json:"subject_key_id,omitempty"`
 	AuthorityKeyID string   `json:"authority_key_id,omitempty"`
 	Fingerprint    string   `json:"fingerprint_sha256"`
@@ -143,6 +146,8 @@ func viewCert(c *x509.Certificate) CertView {
 		Emails:         c.EmailAddresses,
 		PermittedDNS:   c.PermittedDNSDomains,
 		ExcludedDNS:    c.ExcludedDNSDomains,
+		PermittedIP:    ipStrings(c.PermittedIPRanges),
+		ExcludedIP:     ipStrings(c.ExcludedIPRanges),
 		SubjectKeyID:   colonHex(c.SubjectKeyId),
 		AuthorityKeyID: colonHex(c.AuthorityKeyId),
 		Fingerprint:    Fingerprint(c),
@@ -173,6 +178,8 @@ func keyDesc(pub any) string {
 		return fmt.Sprintf("RSA %d", k.N.BitLen())
 	case ed25519.PublicKey:
 		return "Ed25519"
+	case *mldsa.PublicKey:
+		return k.Parameters().String()
 	}
 	return fmt.Sprintf("%T", pub)
 }
@@ -326,6 +333,8 @@ func writeInspectText(w io.Writer, res *InspectResult) {
 		line("URIs", list(c.URIs))
 		line("Permitted DNS", list(c.PermittedDNS))
 		line("Excluded DNS", list(c.ExcludedDNS))
+		line("Permitted IP", list(c.PermittedIP))
+		line("Excluded IP", list(c.ExcludedIP))
 		line("Subject key ID", c.SubjectKeyID)
 		line("Authority key ID", c.AuthorityKeyID)
 		line("SHA-256", c.Fingerprint)

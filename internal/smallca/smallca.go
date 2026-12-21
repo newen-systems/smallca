@@ -13,6 +13,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -118,41 +119,77 @@ func ParseNotAfter(s string) (time.Duration, error) {
 	return ParseDuration(s)
 }
 
-// KeySpec names a key to generate, in the step CLI's terms: Kty is EC or RSA,
-// Crv is P-256 or P-384 for EC, Size is 2048, 3072 or 4096 for RSA.
+// KeySpec names a key to generate in JWK terms: Kty is EC or RSA (RFC 7518) or
+// AKP (RFC 9964), Crv is P-256 or P-384 for EC, Size is 2048, 3072 or 4096 for
+// RSA, Alg is ML-DSA-44, ML-DSA-65 or ML-DSA-87 for AKP (FIPS 204).
 type KeySpec struct {
 	Kty  string
 	Crv  string
 	Size int
+	Alg  string
 }
 
-// Resolve validates s and fills the defaults: defCrv for EC, 3072 bits for RSA.
+const ktyAKP = "AKP"
+
+// mldsaAlgs maps the RFC 9964 alg names to their FIPS 204 parameter sets.
+var mldsaAlgs = map[string]func() mldsa.Parameters{"ML-DSA-44": mldsa.MLDSA44, "ML-DSA-65": mldsa.MLDSA65, "ML-DSA-87": mldsa.MLDSA87}
+
+// Resolve validates s and fills the defaults: defCrv for EC, 3072 bits for RSA,
+// ML-DSA-65 for AKP.
 func (s KeySpec) Resolve(defCrv string) (KeySpec, error) {
-	switch strings.ToUpper(s.Kty) {
+	kty := strings.ToUpper(s.Kty)
+	if s.Alg != "" && kty != ktyAKP {
+		return s, errors.New("--alg applies to --kty AKP only")
+	}
+	switch kty {
 	case "EC", "":
-		if s.Size != 0 {
-			return s, errors.New("--size applies to --kty RSA only")
-		}
-		s.Kty = "EC"
-		if s.Crv == "" {
-			s.Crv = defCrv
-		}
-		if s.Crv != "P-256" && s.Crv != "P-384" {
-			return s, fmt.Errorf("unsupported --crv %q, want P-256 or P-384", s.Crv)
-		}
+		return s.resolveEC(defCrv)
 	case "RSA":
-		if s.Crv != "" {
-			return s, errors.New("--crv applies to --kty EC only")
-		}
-		s.Kty = "RSA"
-		if s.Size == 0 {
-			s.Size = 3072
-		}
-		if s.Size != 2048 && s.Size != 3072 && s.Size != 4096 {
-			return s, fmt.Errorf("unsupported --size %d, want 2048, 3072 or 4096", s.Size)
-		}
-	default:
-		return s, fmt.Errorf("unsupported --kty %q, want EC or RSA", s.Kty)
+		return s.resolveRSA()
+	case ktyAKP:
+		return s.resolveAKP()
+	}
+	return s, fmt.Errorf("unsupported --kty %q, want EC, RSA or AKP", s.Kty)
+}
+
+func (s KeySpec) resolveEC(defCrv string) (KeySpec, error) {
+	if s.Size != 0 {
+		return s, errors.New("--size applies to --kty RSA only")
+	}
+	s.Kty = "EC"
+	if s.Crv == "" {
+		s.Crv = defCrv
+	}
+	if s.Crv != "P-256" && s.Crv != "P-384" {
+		return s, fmt.Errorf("unsupported --crv %q, want P-256 or P-384", s.Crv)
+	}
+	return s, nil
+}
+
+func (s KeySpec) resolveRSA() (KeySpec, error) {
+	if s.Crv != "" {
+		return s, errors.New("--crv applies to --kty EC only")
+	}
+	s.Kty = "RSA"
+	if s.Size == 0 {
+		s.Size = 3072
+	}
+	if s.Size != 2048 && s.Size != 3072 && s.Size != 4096 {
+		return s, fmt.Errorf("unsupported --size %d, want 2048, 3072 or 4096", s.Size)
+	}
+	return s, nil
+}
+
+func (s KeySpec) resolveAKP() (KeySpec, error) {
+	if s.Crv != "" || s.Size != 0 {
+		return s, errors.New("--crv and --size do not apply to --kty AKP, use --alg ML-DSA-44, ML-DSA-65 or ML-DSA-87")
+	}
+	s.Kty = ktyAKP
+	if s.Alg == "" {
+		s.Alg = "ML-DSA-65"
+	}
+	if mldsaAlgs[s.Alg] == nil {
+		return s, fmt.Errorf("unsupported --alg %q, want ML-DSA-44, ML-DSA-65 or ML-DSA-87 (RFC 9964)", s.Alg)
 	}
 	return s, nil
 }
@@ -166,6 +203,8 @@ func (s KeySpec) Generate() (crypto.Signer, error) {
 		return ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	case s.Kty == "RSA":
 		return rsa.GenerateKey(rand.Reader, s.Size)
+	case s.Kty == ktyAKP && mldsaAlgs[s.Alg] != nil:
+		return mldsa.GenerateKey(mldsaAlgs[s.Alg]())
 	}
 	return nil, fmt.Errorf("key spec %+v not resolved", s)
 }
@@ -356,12 +395,68 @@ func writeAll(files ...outFile) (bool, error) {
 	return changed, nil
 }
 
+// NameConstraints are the name constraints requested for a CA.
+type NameConstraints struct {
+	PermittedDNS []string
+	PermittedIP  []*net.IPNet
+	ExcludedIP   []*net.IPNet
+	// AnyIP leaves IP addresses unconstrained when DNS constraints are set.
+	AnyIP bool
+}
+
+// allIPs excludes every IPv4 and IPv6 address.
+var allIPs = []*net.IPNet{
+	{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)},
+	{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)},
+}
+
+// effective returns the constraints to encode. A DNS constraint alone does not
+// stop a CA from issuing for any IP address, so when DNS constraints are set
+// and no IP flag is, every IP address is excluded. The second result reports
+// that this default was applied.
+func (n NameConstraints) effective() (NameConstraints, bool) {
+	if len(n.PermittedDNS) > 0 && len(n.PermittedIP) == 0 && len(n.ExcludedIP) == 0 && !n.AnyIP {
+		n.ExcludedIP = allIPs
+		return n, true
+	}
+	return n, false
+}
+
+// check rejects contradictory constraint flags. With DNS constraints, an IP
+// exclusion alone would allow every other address, so it needs either
+// --permitted-ip (carve out of the permitted ranges) or --allow-any-ip (an
+// explicit deny list).
+func (n NameConstraints) check() error {
+	if n.AnyIP && len(n.PermittedIP) > 0 {
+		return errors.New("--allow-any-ip cannot be combined with --permitted-ip")
+	}
+	if n.AnyIP && len(n.PermittedDNS) == 0 {
+		return errors.New("--allow-any-ip only applies with --permitted-dns")
+	}
+	if len(n.PermittedDNS) > 0 && len(n.ExcludedIP) > 0 && len(n.PermittedIP) == 0 && !n.AnyIP &&
+		!slices.Equal(ipStrings(n.ExcludedIP), ipStrings(allIPs)) {
+		return errors.New("--excluded-ip with --permitted-dns would allow every other IP address: " +
+			"add --permitted-ip, or --allow-any-ip to mean that")
+	}
+	return nil
+}
+
+// ipStrings formats IP ranges as CIDR strings, sorted, for output and comparison.
+func ipStrings(nets []*net.IPNet) []string {
+	out := make([]string, 0, len(nets))
+	for _, n := range nets {
+		out = append(out, n.String())
+	}
+	slices.Sort(out)
+	return out
+}
+
 // caTemplate is the CA profile shared by the root, signed CSRs and generated
 // intermediates: CA:TRUE (critical), the given path length (negative means
 // unconstrained), keyUsage keyCertSign|cRLSign (critical), and optional
-// critical DNS name constraints. The shape is adapted from the
+// critical DNS and IP name constraints. The shape is adapted from the
 // smallstep/certificates v0.30.2 intermediate profile (Apache-2.0); see NOTICE.
-func caTemplate(pathLen int, permittedDNS []string, notAfter time.Time) (*x509.Certificate, error) {
+func caTemplate(pathLen int, nc NameConstraints, notAfter time.Time) (*x509.Certificate, error) {
 	serial, err := newSerial()
 	if err != nil {
 		return nil, err
@@ -379,10 +474,11 @@ func caTemplate(pathLen int, permittedDNS []string, notAfter time.Time) (*x509.C
 	if pathLen < 0 {
 		t.MaxPathLen = -1
 	}
-	if len(permittedDNS) > 0 {
-		t.PermittedDNSDomains = permittedDNS
-		t.PermittedDNSDomainsCritical = true
-	}
+	t.PermittedDNSDomains = nc.PermittedDNS
+	t.PermittedIPRanges = nc.PermittedIP
+	t.ExcludedIPRanges = nc.ExcludedIP
+	// Go marks the whole nameConstraints extension critical with this field.
+	t.PermittedDNSDomainsCritical = len(nc.PermittedDNS)+len(nc.PermittedIP)+len(nc.ExcludedIP) > 0
 	return t, nil
 }
 
@@ -411,8 +507,12 @@ func checkPathLen(parent *x509.Certificate, pathLen int) error {
 }
 
 // sameCAProfile reports whether an existing CA cert carries the requested
-// path length and name constraints, so a changed flag forces a re-sign.
-func sameCAProfile(c *x509.Certificate, pathLen int, permittedDNS []string) bool {
+// path length and name constraints, so a changed flag forces a re-sign. nc is
+// the effective request and defaulted says its IP exclusion came from the
+// default. A certificate issued before smallca set IP constraints (it has DNS
+// constraints but none on IP) still matches such a request, so upgrading
+// smallca neither fails nor silently re-issues it; legacy reports that case.
+func sameCAProfile(c *x509.Certificate, pathLen int, nc NameConstraints, defaulted bool) (match, legacy bool) {
 	got := c.MaxPathLen
 	if got == 0 && !c.MaxPathLenZero {
 		got = -1
@@ -421,7 +521,42 @@ func sameCAProfile(c *x509.Certificate, pathLen int, permittedDNS []string) bool
 	if want < 0 {
 		want = -1
 	}
-	return c.IsCA && got == want && slices.Equal(c.PermittedDNSDomains, permittedDNS)
+	if !c.IsCA || got != want || !slices.Equal(c.PermittedDNSDomains, nc.PermittedDNS) {
+		return false, false
+	}
+	if slices.Equal(ipStrings(c.PermittedIPRanges), ipStrings(nc.PermittedIP)) &&
+		slices.Equal(ipStrings(c.ExcludedIPRanges), ipStrings(nc.ExcludedIP)) {
+		return true, false
+	}
+	if defaulted && len(c.PermittedIPRanges) == 0 && len(c.ExcludedIPRanges) == 0 {
+		return true, true
+	}
+	return false, false
+}
+
+// legacyIPWarning is the warning for a kept CA certificate with no IP constraints.
+// A certificate made with --allow-any-ip has the same shape, so the warning names both causes.
+const legacyIPWarning = "kept an existing CA certificate that has DNS name constraints but no IP name constraints " +
+	"(made by an earlier smallca, or with --allow-any-ip), so it can still issue for any IP address; " +
+	"move it aside and re-run to issue one that excludes all IP addresses"
+
+// constraintInfo is the name-constraint part of the intermediate JSON output.
+type constraintInfo struct {
+	PermittedDNS []string `json:"permitted_dns,omitempty"`
+	PermittedIP  []string `json:"permitted_ip,omitempty"`
+	ExcludedIP   []string `json:"excluded_ip,omitempty"`
+	// IPDefault is true when the IP exclusion came from the default, not a flag.
+	IPDefault bool     `json:"ip_constraints_defaulted,omitempty"`
+	Warnings  []string `json:"warnings,omitempty"`
+}
+
+func describeConstraints(c *x509.Certificate, defaulted, legacy bool) constraintInfo {
+	ci := constraintInfo{PermittedDNS: c.PermittedDNSDomains, PermittedIP: ipStrings(c.PermittedIPRanges),
+		ExcludedIP: ipStrings(c.ExcludedIPRanges), IPDefault: defaulted && !legacy}
+	if legacy {
+		ci.Warnings = []string{legacyIPWarning}
+	}
+	return ci
 }
 
 // fresh reports whether c chains to parent and is outside its renewal window.
@@ -515,7 +650,7 @@ func CreateRoot(o RootOptions, pass []byte) (*RootResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	tpl, err := caTemplate(o.PathLen, nil, now().Add(o.Validity))
+	tpl, err := caTemplate(o.PathLen, NameConstraints{}, now().Add(o.Validity))
 	if err != nil {
 		return nil, err
 	}
@@ -596,6 +731,7 @@ type SignResult struct {
 	Fullchain       string `json:"fullchain,omitempty"`
 	RootFingerprint string `json:"root_fingerprint_sha256"`
 	certInfo
+	constraintInfo
 }
 
 // SignOptions are the intermediate sign inputs.
@@ -606,7 +742,7 @@ type SignOptions struct {
 	FullchainOut string
 	Validity     time.Duration
 	PathLen      int
-	PermittedDNS []string
+	Constraints  NameConstraints
 }
 
 // SignCSR signs a subordinate-CA CSR with the root. The subject is copied
@@ -625,20 +761,30 @@ func SignCSR(root *Root, o SignOptions) (*SignResult, error) {
 	if err := checkPathLen(root.Cert, o.PathLen); err != nil {
 		return nil, err
 	}
+	if err := o.Constraints.check(); err != nil {
+		return nil, err
+	}
+	nc, defaulted := o.Constraints.effective()
 	res := &SignResult{Cert: o.CertOut, Chain: o.ChainOut, Fullchain: o.FullchainOut,
 		RootFingerprint: Fingerprint(root.Cert)}
 
 	var cert *x509.Certificate
+	var legacy bool
 	if old, err := readCert(o.CertOut); err == nil &&
 		bytes.Equal(old.RawSubject, csr.RawSubject) && pubEqual(old.PublicKey, csr.PublicKey) &&
-		sameCAProfile(old, o.PathLen, o.PermittedDNS) && fresh(old, root.Cert) {
-		cert = old
-	} else {
+		fresh(old, root.Cert) {
+		var match bool
+		if match, legacy = sameCAProfile(old, o.PathLen, nc, defaulted); match {
+			cert = old
+		}
+	}
+	if cert == nil {
+		legacy = false
 		notAfter, err := childNotAfter(root.Cert, o.Validity)
 		if err != nil {
 			return nil, err
 		}
-		tpl, err := caTemplate(o.PathLen, o.PermittedDNS, notAfter)
+		tpl, err := caTemplate(o.PathLen, nc, notAfter)
 		if err != nil {
 			return nil, err
 		}
@@ -666,6 +812,7 @@ func SignCSR(root *Root, o SignOptions) (*SignResult, error) {
 		return nil, err
 	}
 	res.certInfo = describe(cert)
+	res.constraintInfo = describeConstraints(cert, defaulted, legacy)
 	return res, nil
 }
 
@@ -680,6 +827,7 @@ type IntermediateResult struct {
 	Fullchain string `json:"fullchain,omitempty"`
 	Secret    string `json:"k8s_secret,omitempty"`
 	certInfo
+	constraintInfo
 }
 
 // IntermediateOptions are the intermediate create inputs.
@@ -692,7 +840,7 @@ type IntermediateOptions struct {
 	Key          KeySpec // resolved
 	Validity     time.Duration
 	PathLen      int
-	PermittedDNS []string
+	Constraints  NameConstraints
 	SecretOut    string
 	SecretName   string
 	SecretNS     string
@@ -712,6 +860,11 @@ func Intermediate(root *Root, o IntermediateOptions) (*IntermediateResult, error
 	if (o.SecretOut == "") != (o.SecretName == "") {
 		return nil, errors.New("--k8s-secret-out and --k8s-secret-name go together")
 	}
+	if err := o.Constraints.check(); err != nil {
+		return nil, err
+	}
+	nc, defaulted := o.Constraints.effective()
+	var legacy bool
 	res := &IntermediateResult{Key: o.KeyOut, Cert: o.CertOut, Chain: o.ChainOut, Fullchain: o.FullchainOut, Secret: o.SecretOut}
 
 	var key crypto.Signer
@@ -728,7 +881,11 @@ func Intermediate(root *Root, o IntermediateOptions) (*IntermediateResult, error
 			return nil, errors.New("existing intermediate: key does not match certificate")
 		case cert.Subject.String() != subject.String():
 			return nil, fmt.Errorf("existing intermediate: subject %q differs from requested %q", cert.Subject, subject)
-		case !sameCAProfile(cert, o.PathLen, o.PermittedDNS):
+		}
+		var match bool
+		match, legacy = sameCAProfile(cert, o.PathLen, nc, defaulted)
+		switch {
+		case !match:
 			return nil, errors.New("existing intermediate: path length or name constraints differ from requested")
 		case !fresh(cert, root.Cert):
 			return nil, errors.New("existing intermediate: not signed by this root or inside its renewal window; move it aside to re-issue")
@@ -741,7 +898,7 @@ func Intermediate(root *Root, o IntermediateOptions) (*IntermediateResult, error
 		if err != nil {
 			return nil, err
 		}
-		tpl, err := caTemplate(o.PathLen, o.PermittedDNS, notAfter)
+		tpl, err := caTemplate(o.PathLen, nc, notAfter)
 		if err != nil {
 			return nil, err
 		}
@@ -776,6 +933,7 @@ func Intermediate(root *Root, o IntermediateOptions) (*IntermediateResult, error
 		return nil, err
 	}
 	res.certInfo = describe(cert)
+	res.constraintInfo = describeConstraints(cert, defaulted, legacy)
 	return res, nil
 }
 
@@ -822,6 +980,7 @@ type LeafOptions struct {
 	Validity     time.Duration
 	Key          KeySpec // resolved
 	Purpose      string  // server, client or both
+	Force        bool    // re-issue the certificate even when it would be kept; the key is still reused
 }
 
 // Leaf issues an end-entity certificate from an intermediate whose key smallca
@@ -860,7 +1019,7 @@ func Leaf(o LeafOptions) (*LeafResult, error) {
 		return nil, err
 	}
 	var cert *x509.Certificate
-	if old, err := readCert(o.CertOut); err == nil && sameLeaf(old, caCert, key.Public(), rawSubject, o.DNS, o.IPs, eku) {
+	if old, err := readCert(o.CertOut); !o.Force && err == nil && sameLeaf(old, caCert, key.Public(), rawSubject, o.DNS, o.IPs, eku) {
 		cert = old
 	} else if cert, err = issueLeaf(caCert, caKey, key.Public(), rawSubject, o.DNS, o.IPs, eku, o.Validity); err != nil {
 		return nil, err

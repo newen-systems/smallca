@@ -115,6 +115,7 @@ type LeafSignOptions struct {
 	FullchainOut string
 	Validity     time.Duration
 	Purpose      string
+	Force        bool // re-issue even when the existing certificate would be kept
 }
 
 // LeafSign signs an end-entity CSR generated elsewhere (an appliance, a Java
@@ -148,7 +149,7 @@ func LeafSign(o LeafSignOptions) (*LeafResult, error) {
 		return nil, err
 	}
 	var cert *x509.Certificate
-	if old, err := readCert(o.CertOut); err == nil && sameLeaf(old, caCert, csr.PublicKey, csr.RawSubject, dns, ips, eku) {
+	if old, err := readCert(o.CertOut); !o.Force && err == nil && sameLeaf(old, caCert, csr.PublicKey, csr.RawSubject, dns, ips, eku) {
 		cert = old
 	} else if cert, err = issueLeaf(caCert, caKey, csr.PublicKey, csr.RawSubject, dns, ips, eku, o.Validity); err != nil {
 		return nil, err
