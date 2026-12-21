@@ -23,6 +23,8 @@ COMMANDS
   certificate bundle    put certificates from several files into one ordered chain
   certificate convert   convert, split or repackage certificates and keys between PEM, DER, PKCS#7 and PKCS#12
   mtls verify           check that a server and a client certificate trust each other for mutual TLS
+  crl revoke            record a certificate as revoked in the issuer's revocation database
+  crl create            sign a CRL from the issuer's revocation database
   version               print version and commit as JSON
   help [command]        show help
 
@@ -152,6 +154,8 @@ FLAGS
       write the signed CA certificate (PEM) to this file
   --chain-out FILE
       write the issuer chain (the root) to this file
+  --crl-url URL
+      CRL distribution point URL, http or https (repeatable; when omitted, an existing certificate's URLs are kept)
   --csr FILE
       subordinate-CA CSR file (PEM or DER)
   --dry-run
@@ -249,6 +253,8 @@ FLAGS
       write the intermediate certificate (PEM) to this file
   --chain-out FILE
       write the issuer chain (the root) to this file
+  --crl-url URL
+      CRL distribution point URL, http or https (repeatable; when omitted, an existing certificate's URLs are kept)
   --crv CURVE
       EC curve: P-256 or P-384 (default P-384)
   --dry-run
@@ -347,6 +353,8 @@ FLAGS
       write the certificate (PEM) to this file
   --chain-out FILE
       write the issuer chain (the intermediate) to this file
+  --crl-url URL
+      CRL distribution point URL, http or https (repeatable; when omitted, an existing certificate's URLs are kept)
   --crv CURVE
       EC curve: P-256 or P-384 (default P-256)
   --dry-run
@@ -431,6 +439,8 @@ FLAGS
       write the certificate (PEM) to this file
   --chain-out FILE
       write the issuer chain (the intermediate) to this file
+  --crl-url URL
+      CRL distribution point URL, http or https (repeatable; when omitted, an existing certificate's URLs are kept)
   --csr FILE
       certificate signing request file (PEM or DER)
   --dry-run
@@ -615,6 +625,11 @@ DESCRIPTION
   server's chain and --chain are used as intermediates. Extra copies of the leaf
   or the root are harmless. Any extended key usage is accepted.
 
+  --crl checks revocation offline, like OpenSSL's -crl_check_all: every CA that
+  issued a certificate in the chain needs its CRL, and a revoked certificate, a
+  missing, expired or wrongly signed CRL, or a CRL from a CA outside the chain
+  fails the check.
+
   --min-remaining also fails the check when the certificate expires sooner than
   the given duration, for expiry alerts and deploy gates. With --min-remaining,
   --roots is optional: without it only expiry (and --host) are checked.
@@ -628,6 +643,8 @@ FLAGS
       certificate file to verify (first certificate; the rest are intermediates)
   --chain FILE
       intermediate certificates file (optional)
+  --crl FILE
+      CRL file, PEM or DER (repeatable; needs --roots): give the CRL of every CA in the chain
   --dry-run
       report what would change without writing any file
   --host NAME
@@ -927,6 +944,141 @@ OUTPUT
   {"schema_version":1,"valid":false,"checks":[
    {"check":"client trusts server certificate","ok":true,"detail":"CN=api.example.test -> CN=Example Issuing CA -> CN=Example Root CA"},
    {"check":"server trusts client certificate","ok":false,"detail":"x509: certificate specifies an incompatible key usage"}]}
+
+EXIT CODES
+  0 ok, 1 error, 2 usage error
+```
+
+## smallca crl revoke
+
+```text
+NAME
+  smallca crl revoke - record a certificate as revoked in the issuer's revocation database
+
+USAGE
+  smallca crl revoke (--root-dir DIR | --issuer-cert FILE) (--serial N | --cert FILE) --reason REASON [flags]
+
+DESCRIPTION
+  Records a certificate issued by the root in --root-dir, or by the CA in
+  --issuer-cert, as revoked. Nothing is signed and no key is read: run
+  crl create afterwards to publish a new CRL.
+
+  The revocation database is a JSON file beside the issuer certificate
+  (ca/root.crt keeps ca/root.crl-db.json), or --db. It is append-only: revoking
+  a serial that is already recorded reports changed:false and keeps the first
+  reason. A database written for another issuer is refused.
+
+  --cert revokes that certificate after checking the issuer signed it; a
+  certificate of another issuer is refused. --serial reads bare digits as
+  decimal, as in smallca's JSON output. Write hex with colons, as certificate
+  inspect prints it, or with 0x: openssl x509 -serial prints hex without
+  either, so add 0x to its value.
+
+  Reasons (RFC 5280): aACompromise, affiliationChanged, cACompromise, cessationOfOperation, keyCompromise, privilegeWithdrawn, superseded, unspecified.
+
+FLAGS
+  --cert FILE
+      certificate file to revoke, instead of --serial
+  --db FILE
+      revocation database file (default: beside the issuer certificate)
+  --dry-run
+      report what would change without writing any file
+  --issuer-cert FILE
+      CA certificate file that issued the certificate, instead of --root-dir
+  --quiet
+      print nothing on stdout; rely on the exit code
+  --reason REASON
+      RFC 5280 revocation reason, e.g. keyCompromise, superseded
+  --root-dir DIR
+      root directory: revoke a certificate the root issued
+  --serial NUMBER
+      serial number to revoke: bare digits are decimal; hex needs colons or 0x
+
+EXAMPLES
+  # Revoke a compromised intermediate in the root's database
+  smallca crl revoke --root-dir ./ca --cert k8s/issuing.crt --reason keyCompromise
+
+  # Revoke a leaf of an intermediate by serial
+  smallca crl revoke --issuer-cert k8s/issuing.crt --serial 3d:5e:90:12 --reason superseded
+
+OUTPUT
+  {"schema_version":1,"changed":true,"db":"ca/root.crl-db.json","serial":"8216...",
+   "reason":"keyCompromise","revoked_at":"...","revoked_count":1}
+
+EXIT CODES
+  0 ok, 1 error, 2 usage error
+```
+
+## smallca crl create
+
+```text
+NAME
+  smallca crl create - sign a CRL from the issuer's revocation database
+
+USAGE
+  smallca crl create (--root-dir DIR | --root-cert FILE --root-key FILE | --issuer-cert FILE --issuer-key FILE) (--crl-out FILE | --crl-der-out FILE) [flags]
+
+DESCRIPTION
+  Signs an X.509 v2 CRL listing every serial in the issuer's revocation
+  database, with the root (--root-dir, or --root-cert and --root-key, with the
+  password flags) or with an intermediate whose key smallca holds in clear
+  (--issuer-cert and --issuer-key). An empty database gives a valid empty CRL.
+
+  The CRL carries an authority key identifier matching the issuer, a CRL
+  number one higher than the last one recorded in the database, thisUpdate now,
+  and nextUpdate --next-update later (capped at the issuer's expiry).
+
+  Idempotency: an existing CRL at --crl-out or --crl-der-out is kept when it is
+  signed by this issuer, carries the database's latest CRL number and the same
+  revoked serials, and its nextUpdate is more than --renew-before away. Run the
+  same command from a timer: it re-signs only when something was revoked or the
+  CRL is due. Clients that check revocation reject everything once a CRL has
+  expired, so monitor nextUpdate.
+
+FLAGS
+  --crl-der-out FILE
+      write the CRL as DER to this file
+  --crl-out FILE
+      write the CRL as PEM to this file
+  --db FILE
+      revocation database file (default: beside the issuer certificate)
+  --dry-run
+      report what would change without writing any file
+  --issuer-cert FILE
+      intermediate certificate file, instead of the root
+  --issuer-key FILE
+      intermediate private key file (unencrypted), with --issuer-cert
+  --next-update DURATION
+      CRL validity: nextUpdate is this duration after thisUpdate (default 7d)
+  --password-fd FD
+      read the root key password from this inherited file descriptor
+  --password-file FILE
+      read the root key password from this file
+  --password-stdin
+      read the root key password from stdin
+  --quiet
+      print nothing on stdout; rely on the exit code
+  --renew-before DURATION
+      re-sign when nextUpdate is closer than this duration (default 2d)
+  --root-cert FILE
+      root certificate file, instead of --root-dir
+  --root-dir DIR
+      root directory from root create (holds root.crt and root.key)
+  --root-key FILE
+      root private key file, instead of --root-dir; - reads stdin
+
+EXAMPLES
+  # Root CRL (revoked intermediates), PEM and DER, valid for 30 days
+  smallca crl create --root-dir ./ca --crl-out pub/root.crl.pem --crl-der-out pub/root.crl \
+    --next-update 30d --renew-before 10d --password-file ./root.pass
+
+  # Intermediate CRL (revoked leaves), re-signed daily from a timer
+  smallca crl create --issuer-cert k8s/issuing.crt --issuer-key k8s/issuing.key \
+    --crl-der-out pub/issuing.crl --next-update 7d --renew-before 2d
+
+OUTPUT
+  {"schema_version":1,"changed":true,"crl_der":"pub/issuing.crl","db":"k8s/issuing.crl-db.json",
+   "issuer":"CN=Example Issuing CA","crl_number":"4","this_update":"...","next_update":"...","revoked_count":1}
 
 EXIT CODES
   0 ok, 1 error, 2 usage error

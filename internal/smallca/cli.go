@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
+	"os"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -76,7 +78,8 @@ type command struct {
 
 // commands is the CLI, in help order.
 var commands = []*command{rootCreate, intermediateSign, intermediateCreate, leafCreate, leafSign, csrCreate,
-	certificateInspect, certificateVerify, certificateMatch, certificateBundle, certificateConvert, mtlsVerify}
+	certificateInspect, certificateVerify, certificateMatch, certificateBundle, certificateConvert, mtlsVerify,
+	crlRevoke, crlCreate}
 
 func lookup(name string) *command {
 	for _, c := range commands {
@@ -228,6 +231,32 @@ func (c *cidrList) Set(v string) error {
 	return nil
 }
 
+// urlList is a repeatable flag of http(s) URLs that also splits on commas.
+type urlList []string
+
+func (u *urlList) String() string { return strings.Join(*u, ",") }
+func (u *urlList) Set(v string) error {
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		parsed, err := url.Parse(p)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+			parsed.User != nil || parsed.Fragment != "" {
+			return fmt.Errorf("%q is not an http or https URL with a host (no user info or fragment)", p)
+		}
+		*u = append(*u, p)
+	}
+	return nil
+}
+
+// crlURLFlag registers --crl-url on the commands that issue certificates.
+func crlURLFlag(fs *flag.FlagSet) *urlList {
+	var u urlList
+	fs.Var(&u, "crl-url", "CRL distribution point `URL`, http or https (repeatable; when omitted, an existing certificate's URLs are kept)")
+	return &u
+}
+
 // constraintFlags registers the name-constraint flags of intermediate create and sign.
 func constraintFlags(fs *flag.FlagSet) func() NameConstraints {
 	var dns stringList
@@ -336,7 +365,7 @@ func passwordFlags(fs *flag.FlagSet, required bool, what string) func(e *env) ([
 // --root-cert and --root-key from any path (a pipe, /dev/fd/N, process
 // substitution, or - for stdin), plus the password flags.
 func rootFlags(fs *flag.FlagSet) func(e *env) (*Root, int) {
-	dir := fs.String("root-dir", "", "root `dir`ectory from root create (holds root.crt and root.key)")
+	dir := fs.String(flagRootDir, "", "root `dir`ectory from root create (holds root.crt and root.key)")
 	certPath := fs.String("root-cert", "", "root certificate `file`, instead of --root-dir")
 	keyPath := fs.String("root-key", "", "root private key `file`, instead of --root-dir; - reads stdin")
 	getPass := passwordFlags(fs, false, "root key")
@@ -391,6 +420,7 @@ const (
 	flagP12Out       = "p12-out"
 	flagIssuerCert   = "issuer-cert"
 	flagIssuerKey    = "issuer-key"
+	flagRootDir      = "root-dir"
 )
 
 const passwordSynopsis = "(--password-file FILE | --password-stdin | --password-fd N)"
@@ -417,14 +447,14 @@ It never overwrites an existing root.`,
  "subject":"CN=Example Root CA,O=Example","serial":"...","fingerprint_sha256":"sha256:...",
  "not_after":"2046-11-17T00:00:00Z"}`,
 	setup: func(fs *flag.FlagSet) func(*env) int {
-		dir := fs.String("root-dir", "", "`dir`ectory for root.crt and root.key (created mode 0700)")
+		dir := fs.String(flagRootDir, "", "`dir`ectory for root.crt and root.key (created mode 0700)")
 		subject := fs.String("subject", "", "root subject `DN`, e.g. \"CN=Example Root CA,O=Example\"")
 		key := keyFlags(fs, "P-384")
 		notAfter := notAfterFlag(fs, "20y", "root")
 		pathLen := fs.Int("path-len", 2, "root path length constraint (-1 for none)")
 		getPass := passwordFlags(fs, true, "root key")
 		return func(e *env) int {
-			if rc := required(e, "root-dir", *dir, "subject", *subject); rc != cont {
+			if rc := required(e, flagRootDir, *dir, "subject", *subject); rc != cont {
 				return rc
 			}
 			k, rc := key(e)
@@ -493,6 +523,7 @@ re-sign.
 		notAfter := notAfterFlag(fs, "10y", "certificate")
 		pathLen := fs.Int("path-len", 0, "path length constraint of the signed CA (1 allows FreeIPA lightweight sub-CAs)")
 		constraints := constraintFlags(fs)
+		crlURLs := crlURLFlag(fs)
 		getRoot := rootFlags(fs)
 		return func(e *env) int {
 			if rc := required(e, "csr", *csr, flagCertOut, *certOut); rc != cont {
@@ -507,7 +538,7 @@ re-sign.
 				return rc
 			}
 			res, err := SignCSR(root, SignOptions{CSRPath: *csr, CertOut: *certOut, ChainOut: *chainOut,
-				FullchainOut: *fullOut, Validity: v, PathLen: *pathLen, Constraints: constraints()})
+				FullchainOut: *fullOut, Validity: v, PathLen: *pathLen, Constraints: constraints(), CRLURLs: *crlURLs})
 			if err != nil {
 				return fail(e, "sign_failed", err)
 			}
@@ -557,6 +588,7 @@ default differs.
 		notAfter := notAfterFlag(fs, "10y", "certificate")
 		pathLen := fs.Int("path-len", 0, "path length constraint of the intermediate")
 		constraints := constraintFlags(fs)
+		crlURLs := crlURLFlag(fs)
 		secretOut := fs.String("k8s-secret-out", "", "also write a kubernetes.io/tls Secret manifest to this `file`")
 		secretName := fs.String("k8s-secret-name", "", "metadata.name of the Secret")
 		secretNS := fs.String("k8s-secret-namespace", "", "metadata.namespace of the Secret (optional)")
@@ -582,7 +614,7 @@ default differs.
 			}
 			res, err := Intermediate(root, IntermediateOptions{Subject: *subject, CertOut: *certOut, KeyOut: *keyOut,
 				ChainOut: *chainOut, FullchainOut: *fullOut, Key: k, Validity: v, PathLen: *pathLen, Constraints: constraints(),
-				SecretOut: *secretOut, SecretName: *secretName, SecretNS: *secretNS})
+				CRLURLs: *crlURLs, SecretOut: *secretOut, SecretName: *secretName, SecretNS: *secretNS})
 			if err != nil {
 				return fail(e, "intermediate_failed", err)
 			}
@@ -642,6 +674,7 @@ certificate now regardless, keeping the key; delete --key-out to rotate the key 
 		notAfter := notAfterFlag(fs, "90d", "certificate")
 		purpose := fs.String("purpose", "server", "what the certificate is for: `server`, client or both (mTLS peers that accept and make connections)")
 		force := fs.Bool("force", false, "re-issue the certificate now even if the existing one would be kept (the key is reused)")
+		crlURLs := crlURLFlag(fs)
 		return func(e *env) int {
 			if rc := required(e, flagIssuerCert, *caCert, flagIssuerKey, *caKey, "subject", *subject, flagCertOut, *certOut, flagKeyOut, *keyOut); rc != cont {
 				return rc
@@ -660,7 +693,7 @@ certificate now regardless, keeping the key; delete --key-out to rotate the key 
 			}
 			res, err := Leaf(LeafOptions{CACert: *caCert, CAKey: *caKey, Subject: *subject, DNS: dns, IPs: ips,
 				CertOut: *certOut, KeyOut: *keyOut, ChainOut: *chainOut, FullchainOut: *fullOut, Validity: v, Key: k, Purpose: *purpose,
-				Force: *force})
+				Force: *force, CRLURLs: *crlURLs})
 			if err != nil {
 				return fail(e, "leaf_failed", err)
 			}
@@ -758,6 +791,11 @@ with --url, against the roots in --roots. Further certificates in --cert, the
 server's chain and --chain are used as intermediates. Extra copies of the leaf
 or the root are harmless. Any extended key usage is accepted.
 
+--crl checks revocation offline, like OpenSSL's -crl_check_all: every CA that
+issued a certificate in the chain needs its CRL, and a revoked certificate, a
+missing, expired or wrongly signed CRL, or a CRL from a CA outside the chain
+fails the check.
+
 --min-remaining also fails the check when the certificate expires sooner than
 the given duration, for expiry alerts and deploy gates. With --min-remaining,
 --roots is optional: without it only expiry (and --host) are checked.
@@ -784,12 +822,17 @@ read or the server could not be reached.`,
 		chain := fs.String("chain", "", "intermediate certificates `file` (optional)")
 		host := fs.String("host", "", "DNS `name` the certificate must be valid for (optional)")
 		minLeft := fs.String("min-remaining", "", "fail when the certificate expires within this `duration` (e.g. 30d)")
+		var crlFiles stringList
+		fs.Var(&crlFiles, "crl", "CRL `file`, PEM or DER (repeatable; needs --roots): give the CRL of every CA in the chain")
 		return func(e *env) int {
 			if (*cert == "") == (*target == "") {
 				return usageErr(e, "give exactly one of --cert or --url")
 			}
 			if *roots == "" && *minLeft == "" {
 				return usageErr(e, "missing required flags: --roots, or --min-remaining for an expiry-only check")
+			}
+			if len(crlFiles) > 0 && *roots == "" {
+				return usageErr(e, "--crl needs --roots: revocation is checked along the verified chain")
 			}
 			var min time.Duration
 			if *minLeft != "" {
@@ -821,7 +864,19 @@ read or the server could not be reached.`,
 					return fail(e, "verify_failed", err)
 				}
 			}
-			res := Verify(rootCerts, certs, inter, *host, min)
+			var crls []*x509.RevocationList
+			for _, f := range crlFiles {
+				b, err := os.ReadFile(f) // #nosec G304 -- the operator names every input file
+				if err != nil {
+					return fail(e, "verify_failed", err)
+				}
+				crl, err := ParseCRL(b)
+				if err != nil {
+					return fail(e, "verify_failed", fmt.Errorf("%s: %w", f, err))
+				}
+				crls = append(crls, crl)
+			}
+			res := Verify(rootCerts, certs, inter, *host, min, crls...)
 			if rc := writeJSON(e, res); rc != ExitOK {
 				return rc
 			}
@@ -875,6 +930,7 @@ it now regardless.`,
 		notAfter := notAfterFlag(fs, "90d", "certificate")
 		purpose := fs.String("purpose", "server", "what the certificate is for: `server`, client or both (mTLS peers that accept and make connections)")
 		force := fs.Bool("force", false, "re-issue the certificate now even if the existing one would be kept")
+		crlURLs := crlURLFlag(fs)
 		return func(e *env) int {
 			if rc := required(e, flagIssuerCert, *caCert, flagIssuerKey, *caKey, "csr", *csr, flagCertOut, *certOut); rc != cont {
 				return rc
@@ -885,7 +941,7 @@ it now regardless.`,
 			}
 			dns, ips := splitSANs(sans)
 			res, err := LeafSign(LeafSignOptions{CACert: *caCert, CAKey: *caKey, CSRPath: *csr, DNS: dns, IPs: ips,
-				CertOut: *certOut, ChainOut: *chainOut, FullchainOut: *fullOut, Validity: v, Purpose: *purpose, Force: *force})
+				CertOut: *certOut, ChainOut: *chainOut, FullchainOut: *fullOut, Validity: v, Purpose: *purpose, Force: *force, CRLURLs: *crlURLs})
 			if err != nil {
 				return fail(e, "sign_failed", err)
 			}

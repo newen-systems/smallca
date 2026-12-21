@@ -38,6 +38,12 @@ options:
   min_remaining:
     description: Fail when the certificate expires within this duration, for example V(30d).
     type: str
+  crls:
+    description: CRL files (PEM or DER) to check every certificate in the verified chain against. Needs
+      O(roots) and the CRL of every CA in the chain. A missing or expired CRL, or one from a CA outside
+      the chain, fails the check.
+    type: list
+    elements: path
   fail_on_invalid:
     description: Fail the task when the check fails.
     type: bool
@@ -87,6 +93,10 @@ chain:
   description: Chain output path, or the verified chain subjects.
   returned: success
   type: raw
+crl_checked:
+  description: Subjects of the certificates found unrevoked in the given CRLs.
+  returned: success
+  type: list
 """
 
 from ansible.module_utils.basic import AnsibleModule
@@ -114,6 +124,10 @@ ARGUMENT_SPEC = {
     'min_remaining': {
         'type': 'str',
     },
+    'crls': {
+        'type': 'list',
+        'elements': 'path',
+    },
     'fail_on_invalid': {
         'type': 'bool',
         'default': True,
@@ -132,6 +146,7 @@ FLAGS = [
     ('chain', '--chain', 'str'),
     ('host', '--host', 'str'),
     ('min_remaining', '--min-remaining', 'str'),
+    ('crls', '--crl', 'list'),
 ]
 
 
@@ -141,6 +156,7 @@ def main():
         supports_check_mode=True,
         mutually_exclusive=[['path', 'url']],
         required_one_of=[['path', 'url'], ['roots', 'min_remaining']],
+        required_together=[],
     )
     argv = ['certificate', 'verify'] + flags(module.params, FLAGS)
     stdin = None

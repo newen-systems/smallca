@@ -30,6 +30,8 @@ Options are the CLI flags in snake_case (`--cert-out` is `cert_out`). Full optio
 | `csr` | `csr create` | `subject`, `key_out`, `csr_out` | yes |
 | `bundle` | `certificate bundle` | `certs`, `fullchain_out` | yes |
 | `convert` | `certificate convert` | `inputs`, and at least one output option | yes |
+| `crl_revoke` | `crl revoke` | `root_dir` or `issuer_cert`, `serial` or `cert`, `reason` | yes |
+| `crl` | `crl create` | root location or `issuer_cert` and `issuer_key`, `crl_out` or `crl_der_out` | yes |
 | `certificate_info` | `certificate inspect` | `path` or `url` | no |
 | `verify` | `certificate verify` | `path` or `url`, and `roots` or `min_remaining` | no |
 | `match` | `certificate match` | two or three of `cert`, `key`, `csr` | no |

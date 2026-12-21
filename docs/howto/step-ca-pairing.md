@@ -4,8 +4,8 @@ smallca has no network service. When clients need ACME (certbot, Caddy, Traefik,
 cert-manager's ACME issuer), run [step-ca](https://smallstep.com/docs/step-ca/) as the
 online issuer and keep smallca as the offline root. smallca signs step-ca's intermediate
 with a short lifetime and critical name constraints, so a stolen step-ca key can only
-issue for your zone, and only until that intermediate expires. smallca has no revocation,
-so expiry is the only way that key stops working.
+issue for your zone, and only until that intermediate expires. Expiry, plus the root's
+CRL for the clients that check it (step 9), is how that key stops working.
 
 The commands use the zone `example.test` and the network `192.0.2.0/24`. Replace both.
 
@@ -30,7 +30,7 @@ On the machine that holds the root (see `root-in-a-secret-manager.md`):
 smallca intermediate sign --root-dir ca --csr intermediate.csr \
   --cert-out intermediate_ca.crt --chain-out root_ca.crt \
   --path-len 0 --permitted-dns example.test --permitted-ip 192.0.2.0/24 \
-  --not-after 90d --password-file root.pass
+  --not-after 90d --crl-url http://pki.example.test/root.crl --password-file root.pass
 ```
 
 - `--path-len 0` stops step-ca from creating further CA certificates.
@@ -139,6 +139,21 @@ curl --cacert ca/root.crt --resolve outside.other:8443:127.0.0.1 https://outside
 Every client must refuse the connection. A client that connects ignores name
 constraints, so give it a narrower trust store or do not let it trust this root.
 Delete the test files afterwards.
+
+## 9. If the step-ca key is stolen
+
+Revoke the intermediate in the root's database, sign the root CRL offline and publish it
+at the `--crl-url` from step 2:
+
+```sh
+smallca crl revoke --root-dir ca --cert intermediate_ca.crt --reason cACompromise
+smallca crl create --root-dir ca --crl-der-out root.crl --next-update 90d \
+  --renew-before 30d --password-file root.pass
+```
+
+Clients that check the whole chain then reject its leaves. The rest rely on the short
+intermediate lifetime. Then issue a new intermediate (steps 1 to 3). See `revocation.md`
+for publishing the CRL and re-signing it before it expires.
 
 ## Without ACME
 

@@ -74,6 +74,10 @@ options:
       of excluding them all.
     type: bool
     default: false
+  crl_url:
+    description: CRL distribution point URLs (http or https) written into the certificate.
+    type: list
+    elements: str
   smallca_path:
     description: Path to the smallca binary, or a name looked up in PATH.
     type: path
@@ -212,6 +216,10 @@ ARGUMENT_SPEC = {
         'type': 'bool',
         'default': False,
     },
+    'crl_url': {
+        'type': 'list',
+        'elements': 'str',
+    },
     'smallca_path': {
         'type': 'path',
         'default': 'smallca',
@@ -229,6 +237,7 @@ FLAGS = [
     ('permitted_ip', '--permitted-ip', 'list'),
     ('excluded_ip', '--excluded-ip', 'list'),
     ('allow_any_ip', '--allow-any-ip', 'bool'),
+    ('crl_url', '--crl-url', 'list'),
 ]
 
 
@@ -238,6 +247,7 @@ def main():
         supports_check_mode=True,
         mutually_exclusive=[['root_dir', 'root_cert'], ['root_key', 'root_key_content']],
         required_one_of=[],
+        required_together=[],
     )
     argv = ['intermediate', 'sign'] + flags(module.params, FLAGS)
     stdin = None

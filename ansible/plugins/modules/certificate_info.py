@@ -92,6 +92,7 @@ def main():
         supports_check_mode=True,
         mutually_exclusive=[['path', 'url']],
         required_one_of=[['path', 'url']],
+        required_together=[],
     )
     argv = ['certificate', 'inspect', '--json'] + flags(module.params, FLAGS)
     stdin = None

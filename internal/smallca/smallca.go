@@ -743,6 +743,7 @@ type SignOptions struct {
 	Validity     time.Duration
 	PathLen      int
 	Constraints  NameConstraints
+	CRLURLs      []string // CRL distribution points
 }
 
 // SignCSR signs a subordinate-CA CSR with the root. The subject is copied
@@ -770,9 +771,10 @@ func SignCSR(root *Root, o SignOptions) (*SignResult, error) {
 
 	var cert *x509.Certificate
 	var legacy bool
+	crlURLs := keptCRLURLs(o.CRLURLs, o.CertOut)
 	if old, err := readCert(o.CertOut); err == nil &&
 		bytes.Equal(old.RawSubject, csr.RawSubject) && pubEqual(old.PublicKey, csr.PublicKey) &&
-		fresh(old, root.Cert) {
+		slices.Equal(old.CRLDistributionPoints, crlURLs) && fresh(old, root.Cert) {
 		var match bool
 		if match, legacy = sameCAProfile(old, o.PathLen, nc, defaulted); match {
 			cert = old
@@ -789,6 +791,7 @@ func SignCSR(root *Root, o SignOptions) (*SignResult, error) {
 			return nil, err
 		}
 		tpl.RawSubject = csr.RawSubject
+		tpl.CRLDistributionPoints = crlURLs
 		der, err := x509.CreateCertificate(rand.Reader, tpl, root.Cert, csr.PublicKey, root.Key)
 		if err != nil {
 			return nil, err
@@ -841,6 +844,7 @@ type IntermediateOptions struct {
 	Validity     time.Duration
 	PathLen      int
 	Constraints  NameConstraints
+	CRLURLs      []string // CRL distribution points
 	SecretOut    string
 	SecretName   string
 	SecretNS     string
@@ -887,6 +891,8 @@ func Intermediate(root *Root, o IntermediateOptions) (*IntermediateResult, error
 		switch {
 		case !match:
 			return nil, errors.New("existing intermediate: path length or name constraints differ from requested")
+		case len(o.CRLURLs) > 0 && !slices.Equal(cert.CRLDistributionPoints, o.CRLURLs):
+			return nil, errors.New("existing intermediate: CRL URLs differ from requested")
 		case !fresh(cert, root.Cert):
 			return nil, errors.New("existing intermediate: not signed by this root or inside its renewal window; move it aside to re-issue")
 		}
@@ -903,6 +909,7 @@ func Intermediate(root *Root, o IntermediateOptions) (*IntermediateResult, error
 			return nil, err
 		}
 		tpl.Subject = subject
+		tpl.CRLDistributionPoints = o.CRLURLs
 		der, err := x509.CreateCertificate(rand.Reader, tpl, root.Cert, key.Public(), root.Key)
 		if err != nil {
 			return nil, err
@@ -978,9 +985,10 @@ type LeafOptions struct {
 	ChainOut     string
 	FullchainOut string
 	Validity     time.Duration
-	Key          KeySpec // resolved
-	Purpose      string  // server, client or both
-	Force        bool    // re-issue the certificate even when it would be kept; the key is still reused
+	Key          KeySpec  // resolved
+	Purpose      string   // server, client or both
+	Force        bool     // re-issue the certificate even when it would be kept; the key is still reused
+	CRLURLs      []string // CRL distribution points
 }
 
 // Leaf issues an end-entity certificate from an intermediate whose key smallca
@@ -1019,9 +1027,10 @@ func Leaf(o LeafOptions) (*LeafResult, error) {
 		return nil, err
 	}
 	var cert *x509.Certificate
-	if old, err := readCert(o.CertOut); !o.Force && err == nil && sameLeaf(old, caCert, key.Public(), rawSubject, o.DNS, o.IPs, eku) {
+	spec := leafSpec{pub: key.Public(), rawSubject: rawSubject, dns: o.DNS, ips: o.IPs, eku: eku, crlURLs: keptCRLURLs(o.CRLURLs, o.CertOut)}
+	if old, err := readCert(o.CertOut); !o.Force && err == nil && sameLeaf(old, caCert, spec) {
 		cert = old
-	} else if cert, err = issueLeaf(caCert, caKey, key.Public(), rawSubject, o.DNS, o.IPs, eku, o.Validity); err != nil {
+	} else if cert, err = issueLeaf(caCert, caKey, spec, o.Validity); err != nil {
 		return nil, err
 	}
 	files = append(files,
@@ -1052,12 +1061,16 @@ type VerifyResult struct {
 	NotAfter    string   `json:"not_after"`
 	DaysLeft    int      `json:"days_left"`
 	Chain       []string `json:"chain,omitempty"`
+	// CRLChecked lists the certificates found unrevoked in a --crl.
+	CRLChecked []string `json:"crl_checked,omitempty"`
 }
 
 // Verify checks certs[0] against roots (when roots is not empty), using the
 // rest of certs and inter as intermediates, and, when minRemaining > 0, that
 // it stays valid for at least that long.
-func Verify(roots, certs, inter []*x509.Certificate, host string, minRemaining time.Duration) *VerifyResult {
+// With crls, every certificate in the verified chain is also checked against
+// the CRLs of its issuer (see checkCRLs).
+func Verify(roots, certs, inter []*x509.Certificate, host string, minRemaining time.Duration, crls ...*x509.RevocationList) *VerifyResult {
 	leaf := certs[0]
 	inter = append(append([]*x509.Certificate{}, certs[1:]...), inter...)
 	left := leaf.NotAfter.Sub(now())
@@ -1071,6 +1084,12 @@ func Verify(roots, certs, inter []*x509.Certificate, host string, minRemaining t
 		}
 		for _, c := range chains[0] {
 			res.Chain = append(res.Chain, c.Subject.String())
+		}
+		if len(crls) > 0 {
+			if res.CRLChecked, err = checkCRLs(chains[0], crls); err != nil {
+				res.Error = err.Error()
+				return res
+			}
 		}
 	} else if host != "" {
 		if err := leaf.VerifyHostname(host); err != nil {

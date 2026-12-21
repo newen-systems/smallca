@@ -10,3 +10,5 @@ plugins/modules/certificate_info.py validate-modules:missing-gplv3-license # Apa
 plugins/modules/verify.py validate-modules:missing-gplv3-license # Apache-2.0 collection
 plugins/modules/match.py validate-modules:missing-gplv3-license # Apache-2.0 collection
 plugins/modules/mtls_verify.py validate-modules:missing-gplv3-license # Apache-2.0 collection
+plugins/modules/crl_revoke.py validate-modules:missing-gplv3-license # Apache-2.0 collection
+plugins/modules/crl.py validate-modules:missing-gplv3-license # Apache-2.0 collection

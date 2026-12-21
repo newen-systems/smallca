@@ -174,6 +174,7 @@ def main():
         supports_check_mode=True,
         mutually_exclusive=[],
         required_one_of=[['out', 'cert_out', 'chain_out', 'fullchain_out', 'key_out', 'split_dir', 'p12_out', 'truststore_out']],
+        required_together=[],
     )
     argv = ['certificate', 'convert'] + flags(module.params, FLAGS)
     stdin = None

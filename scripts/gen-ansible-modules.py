@@ -78,6 +78,9 @@ def literal(value, indent):
     if isinstance(value, list) and value and isinstance(value[0], (list, tuple)):
         body = "".join(f"{pad}    {tuple(v)!r},\n" for v in value)
         return "[\n" + body + pad + "]"
+    if isinstance(value, list) and len(repr(value)) > 100:  # keep generated lines under pep8's limit
+        body = "".join(f"{pad}    {v!r},\n" for v in value)
+        return "[\n" + body + pad + "]"
     return repr(value)
 
 
@@ -92,11 +95,15 @@ def main_function(m):
         "        supports_check_mode=True,",
         f"        mutually_exclusive={exclusive!r},",
         f"        required_one_of={m.get('required_one_of', [])!r},",
+        f"        required_together={m.get('required_together', [])!r},",
         "    )",
         f"    argv = {m['cmd']!r} + flags(module.params, FLAGS)",
         "    stdin = None",
     ]
-    if m.get("root"):
+    if m.get("root") == "optional":  # the root, or an intermediate given with issuer_cert
+        lines += ['    if not module.params.get("issuer_cert"):',
+                  "        root_argv, stdin = root_flags(module)", "        argv += root_argv"]
+    elif m.get("root"):
         lines += ["    root_argv, stdin = root_flags(module)", "    argv += root_argv"]
     pw = f'module.params.get("{password}")' if password else "None"
     ok = tuple(m.get("ok_codes", (0,)))

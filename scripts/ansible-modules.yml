@@ -53,6 +53,36 @@ return_descriptions:
   excluded_ip:
     type: list
     description: Excluded IP ranges (CIDR) of the CA certificate.
+  crl_checked:
+    type: list
+    description: Subjects of the certificates found unrevoked in the given CRLs.
+  db:
+    type: str
+    description: Path of the revocation database.
+  reason:
+    type: str
+    description: Recorded revocation reason.
+  revoked_at:
+    type: str
+    description: Time the serial was recorded as revoked (RFC 3339).
+  revoked_count:
+    type: int
+    description: Number of revoked serials in the database or CRL.
+  crl:
+    type: str
+    description: PEM CRL output path.
+  crl_der:
+    type: str
+    description: DER CRL output path.
+  crl_number:
+    type: str
+    description: CRL number of the CRL now at the output path.
+  this_update:
+    type: str
+    description: thisUpdate of the CRL (RFC 3339).
+  next_update:
+    type: str
+    description: nextUpdate of the CRL (RFC 3339). Clients that check revocation reject everything after it.
   ip_constraints_defaulted:
     type: bool
     description: True when smallca excluded every IP address because only DNS constraints were requested.
@@ -259,6 +289,12 @@ modules:
         instead of excluding them all.
       flag: --allow-any-ip
       kind: bool
+    crl_url: &crl_url
+      type: list
+      elements: str
+      description: CRL distribution point URLs (http or https) written into the certificate.
+      flag: --crl-url
+      kind: list
   root: true
   example: |
     - name: Sign the FreeIPA CA CSR
@@ -355,6 +391,7 @@ modules:
     permitted_ip: *nc_permitted_ip
     excluded_ip: *nc_excluded_ip
     allow_any_ip: *nc_allow_any_ip
+    crl_url: *crl_url
     k8s_secret_out:
       type: path
       description: Also write a kubernetes.io/tls Secret manifest here, mode 0600.
@@ -491,6 +528,7 @@ modules:
         The task then reports changed on every run, so set it for a one-off re-issue, not permanently.
       flag: --force
       kind: bool
+    crl_url: *crl_url
   example: |
     - name: Server certificate for each web host
       newen_systems.smallca.leaf:
@@ -581,6 +619,7 @@ modules:
         The task then reports changed on every run, so set it for a one-off re-issue, not permanently.
       flag: --force
       kind: bool
+    crl_url: *crl_url
   example: |
     - name: Sign the switch's CSR
       newen_systems.smallca.leaf_sign:
@@ -858,6 +897,14 @@ modules:
       type: str
       description: Fail when the certificate expires within this duration, for example V(30d).
       flag: --min-remaining
+    crls:
+      type: list
+      elements: path
+      description: CRL files (PEM or DER) to check every certificate in the verified chain against. Needs
+        O(roots) and the CRL of every CA in the chain. A missing or expired CRL, or one from a CA outside
+        the chain, fails the check.
+      flag: --crl
+      kind: list
     fail_on_invalid:
       type: bool
       default: true
@@ -883,6 +930,7 @@ modules:
   - subject
   - days_left
   - chain
+  - crl_checked
 - name: match
   cmd:
   - certificate
@@ -997,3 +1045,149 @@ modules:
   ret:
   - valid
   - checks
+- name: crl_revoke
+  cmd:
+  - crl
+  - revoke
+  short: Record a certificate as revoked in the issuer's revocation database
+  desc:
+  - Appends a serial to the issuer's revocation database (a JSON file beside the issuer certificate).
+    Nothing is signed; run M(newen_systems.smallca.crl) afterwards to publish the CRL.
+  - The database is append-only. A serial already recorded reports changed false and keeps its first
+    reason. With O(cert), a certificate of another issuer is refused.
+  opts:
+    root_dir:
+      type: path
+      description: Root directory, to revoke a certificate the root issued (an intermediate).
+      flag: --root-dir
+    issuer_cert:
+      type: path
+      description: CA certificate that issued the certificate, instead of O(root_dir).
+      flag: --issuer-cert
+    db:
+      type: path
+      description: Revocation database. Default is beside the issuer certificate, for example C(root.crl-db.json).
+      flag: --db
+    serial:
+      type: str
+      description: Serial to revoke, decimal, colon hex or 0x hex.
+      flag: --serial
+    cert:
+      type: path
+      description: Certificate to revoke, instead of O(serial).
+      flag: --cert
+    reason:
+      type: str
+      required: true
+      choices: [unspecified, keyCompromise, cACompromise, affiliationChanged, superseded, cessationOfOperation,
+        privilegeWithdrawn, aACompromise]
+      description: RFC 5280 revocation reason.
+      flag: --reason
+  exclusive:
+  - - root_dir
+    - issuer_cert
+  - - serial
+    - cert
+  required_one_of:
+  - - root_dir
+    - issuer_cert
+  - - serial
+    - cert
+  example: |
+    - name: Revoke a retired web server certificate
+      newen_systems.smallca.crl_revoke:
+        issuer_cert: /srv/pki/issuing.crt
+        cert: /srv/pki/old-web.crt
+        reason: superseded
+      delegate_to: localhost
+  ret:
+  - db
+  - serial
+  - reason
+  - revoked_at
+  - revoked_count
+- name: crl
+  cmd:
+  - crl
+  - create
+  short: Sign a CRL from the issuer's revocation database
+  desc:
+  - Signs an X.509 v2 CRL of every revoked serial, with the root or with an intermediate whose key
+    smallca holds in clear. The CRL number increases by one on every new CRL.
+  - An existing CRL is kept until something is revoked or its nextUpdate is within O(renew_before), so
+    the task can run on a schedule.
+  root: optional
+  opts:
+    root_dir: *id001
+    root_cert: *id002
+    root_key: *id003
+    root_key_content: *id004
+    password: *id005
+    issuer_cert:
+      type: path
+      description: Intermediate certificate, instead of the root options.
+      flag: --issuer-cert
+    issuer_key:
+      type: path
+      no_log: false
+      description: Intermediate private key (unencrypted), with O(issuer_cert).
+      flag: --issuer-key
+    db:
+      type: path
+      description: Revocation database. Default is beside the issuer certificate.
+      flag: --db
+    crl_out:
+      type: path
+      description: PEM CRL output.
+      flag: --crl-out
+    crl_der_out:
+      type: path
+      description: DER CRL output.
+      flag: --crl-der-out
+    next_update:
+      type: str
+      description: CRL validity, for example V(7d). smallca's default is V(7d).
+      flag: --next-update
+    renew_before:
+      type: str
+      description: Re-sign when nextUpdate is closer than this, for example V(2d). smallca's default is V(2d).
+      flag: --renew-before
+  exclusive:
+  - - root_dir
+    - root_cert
+  - - root_key
+    - root_key_content
+  - - root_dir
+    - issuer_cert
+  - - root_cert
+    - issuer_cert
+  - - root_key
+    - issuer_cert
+  - - root_key_content
+    - issuer_cert
+  - - password
+    - issuer_cert
+  required_one_of:
+  - - crl_out
+    - crl_der_out
+  required_together:
+  - - issuer_cert
+    - issuer_key
+  example: |
+    - name: Publish the issuing CA's CRL
+      newen_systems.smallca.crl:
+        issuer_cert: /srv/pki/issuing.crt
+        issuer_key: /srv/pki/issuing.key
+        crl_der_out: /srv/www/pki/issuing.crl
+        next_update: 7d
+        renew_before: 2d
+      delegate_to: localhost
+  ret:
+  - crl
+  - crl_der
+  - db
+  - issuer
+  - crl_number
+  - this_update
+  - next_update
+  - revoked_count
