@@ -33,11 +33,13 @@ options:
     type: path
     required: true
   kty:
-    description: Key type for a new key. smallca's default is EC.
+    description: Key type for a new key. smallca's default is EC. AKP (RFC 9964) is opt-in post-quantum
+      ML-DSA signing.
     type: str
     choices:
     - EC
     - RSA
+    - AKP
   crv:
     description: EC curve for a new key.
     type: str
@@ -51,6 +53,13 @@ options:
     - 2048
     - 3072
     - 4096
+  alg:
+    description: ML-DSA parameter set (FIPS 204) for a new AKP key. Default ML-DSA-65.
+    type: str
+    choices:
+    - ML-DSA-44
+    - ML-DSA-65
+    - ML-DSA-87
   smallca_path:
     description: Path to the smallca binary, or a name looked up in PATH.
     type: path
@@ -124,7 +133,7 @@ ARGUMENT_SPEC = {
     },
     'kty': {
         'type': 'str',
-        'choices': ['EC', 'RSA'],
+        'choices': ['EC', 'RSA', 'AKP'],
     },
     'crv': {
         'type': 'str',
@@ -133,6 +142,10 @@ ARGUMENT_SPEC = {
     'size': {
         'type': 'int',
         'choices': [2048, 3072, 4096],
+    },
+    'alg': {
+        'type': 'str',
+        'choices': ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'],
     },
     'smallca_path': {
         'type': 'path',
@@ -148,6 +161,7 @@ FLAGS = [
     ('kty', '--kty', 'str'),
     ('crv', '--crv', 'str'),
     ('size', '--size', 'int'),
+    ('alg', '--alg', 'str'),
 ]
 
 

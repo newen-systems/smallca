@@ -44,6 +44,18 @@ return_descriptions:
   ip_addresses:
     type: list
     description: IP SANs of the certificate.
+  permitted_dns:
+    type: list
+    description: Permitted DNS name constraints of the CA certificate.
+  permitted_ip:
+    type: list
+    description: Permitted IP ranges (CIDR) of the CA certificate.
+  excluded_ip:
+    type: list
+    description: Excluded IP ranges (CIDR) of the CA certificate.
+  ip_constraints_defaulted:
+    type: bool
+    description: True when smallca excluded every IP address because only DNS constraints were requested.
   has_key:
     type: bool
     description: Whether the input held a private key.
@@ -110,7 +122,9 @@ modules:
       choices: &id006
       - EC
       - RSA
-      description: Key type for a new key. smallca's default is EC.
+      - AKP
+      description: Key type for a new key. smallca's default is EC. AKP (RFC 9964) is opt-in
+        post-quantum ML-DSA signing.
       flag: --kty
     crv:
       type: str
@@ -127,6 +141,14 @@ modules:
       - 4096
       description: RSA key size for a new key. Default 3072.
       flag: --size
+    alg:
+      type: str
+      choices: &idalg
+      - ML-DSA-44
+      - ML-DSA-65
+      - ML-DSA-87
+      description: ML-DSA parameter set (FIPS 204) for a new AKP key. Default ML-DSA-65.
+      flag: --alg
     not_after:
       type: str
       description: Validity as a duration (V(90d), V(10y), V(36h)) or an RFC 3339 time. Capped at the
@@ -213,9 +235,30 @@ modules:
     permitted_dns: &id009
       type: list
       elements: str
-      description: Permitted DNS domain name constraints.
+      description: Permitted DNS domain name constraints. Without O(permitted_ip), O(excluded_ip) or
+        O(allow_any_ip), smallca also excludes every IP address.
       flag: --permitted-dns
       kind: list
+    permitted_ip: &nc_permitted_ip
+      type: list
+      elements: str
+      description: Permitted IP name constraints, as CIDR ranges such as V(10.0.0.0/8).
+      flag: --permitted-ip
+      kind: list
+    excluded_ip: &nc_excluded_ip
+      type: list
+      elements: str
+      description: Excluded IP name constraints, as CIDR ranges. With O(permitted_dns) it needs O(permitted_ip)
+        or O(allow_any_ip), because exclusions alone allow every other address.
+      flag: --excluded-ip
+      kind: list
+    allow_any_ip: &nc_allow_any_ip
+      type: bool
+      default: false
+      description: With O(permitted_dns), leave IP addresses unconstrained apart from O(excluded_ip),
+        instead of excluding them all.
+      flag: --allow-any-ip
+      kind: bool
   root: true
   example: |
     - name: Sign the FreeIPA CA CSR
@@ -235,6 +278,10 @@ modules:
   - fingerprint_sha256
   - root_fingerprint_sha256
   - not_after
+  - permitted_dns
+  - permitted_ip
+  - excluded_ip
+  - ip_constraints_defaulted
 - name: intermediate
   cmd:
   - intermediate
@@ -277,7 +324,8 @@ modules:
     kty:
       type: str
       choices: *id006
-      description: Key type for a new key. smallca's default is EC.
+      description: Key type for a new key. smallca's default is EC. AKP (RFC 9964) is opt-in
+        post-quantum ML-DSA signing.
       flag: --kty
     crv:
       type: str
@@ -289,6 +337,11 @@ modules:
       choices: *id008
       description: RSA key size for a new key. Default 3072.
       flag: --size
+    alg:
+      type: str
+      choices: *idalg
+      description: ML-DSA parameter set (FIPS 204) for a new AKP key. Default ML-DSA-65.
+      flag: --alg
     not_after:
       type: str
       description: Validity as a duration (V(90d), V(10y), V(36h)) or an RFC 3339 time. Capped at the
@@ -299,6 +352,9 @@ modules:
       description: Path length constraint. smallca's default is 0.
       flag: --path-len
     permitted_dns: *id009
+    permitted_ip: *nc_permitted_ip
+    excluded_ip: *nc_excluded_ip
+    allow_any_ip: *nc_allow_any_ip
     k8s_secret_out:
       type: path
       description: Also write a kubernetes.io/tls Secret manifest here, mode 0600.
@@ -336,6 +392,10 @@ modules:
   - serial
   - fingerprint_sha256
   - not_after
+  - permitted_dns
+  - permitted_ip
+  - excluded_ip
+  - ip_constraints_defaulted
 - name: leaf
   cmd:
   - leaf
@@ -346,7 +406,7 @@ modules:
     is reused when present.
   - A subject common name that is a dotted host name is always included as a DNS SAN.
   - The certificate is re-issued when the request changes or it enters its renewal window (30 days, or
-    the last third of a shorter lifetime).
+    the last third of a shorter lifetime), or at once with O(force).
   opts:
     issuer_cert:
       type: path
@@ -401,7 +461,8 @@ modules:
     kty:
       type: str
       choices: *id006
-      description: Key type for a new key. smallca's default is EC.
+      description: Key type for a new key. smallca's default is EC. AKP (RFC 9964) is opt-in
+        post-quantum ML-DSA signing.
       flag: --kty
     crv:
       type: str
@@ -413,11 +474,23 @@ modules:
       choices: *id008
       description: RSA key size for a new key. Default 3072.
       flag: --size
+    alg:
+      type: str
+      choices: *idalg
+      description: ML-DSA parameter set (FIPS 204) for a new AKP key. Default ML-DSA-65.
+      flag: --alg
     not_after:
       type: str
       description: Validity as a duration (V(90d), V(10y), V(36h)) or an RFC 3339 time. Capped at the
         issuer's expiry. smallca's default is V(90d).
       flag: --not-after
+    force:
+      type: bool
+      default: false
+      description: Re-issue the certificate now even if the existing one would be kept. The key is reused.
+        The task then reports changed on every run, so set it for a one-off re-issue, not permanently.
+      flag: --force
+      kind: bool
   example: |
     - name: Server certificate for each web host
       newen_systems.smallca.leaf:
@@ -501,6 +574,13 @@ modules:
       description: Validity as a duration (V(90d), V(10y), V(36h)) or an RFC 3339 time. Capped at the
         issuer's expiry. smallca's default is V(90d).
       flag: --not-after
+    force:
+      type: bool
+      default: false
+      description: Re-issue the certificate now even if the existing one would be kept. The key is reused.
+        The task then reports changed on every run, so set it for a one-off re-issue, not permanently.
+      flag: --force
+      kind: bool
   example: |
     - name: Sign the switch's CSR
       newen_systems.smallca.leaf_sign:
@@ -547,7 +627,8 @@ modules:
     kty:
       type: str
       choices: *id006
-      description: Key type for a new key. smallca's default is EC.
+      description: Key type for a new key. smallca's default is EC. AKP (RFC 9964) is opt-in
+        post-quantum ML-DSA signing.
       flag: --kty
     crv:
       type: str
@@ -559,6 +640,11 @@ modules:
       choices: *id008
       description: RSA key size for a new key. Default 3072.
       flag: --size
+    alg:
+      type: str
+      choices: *idalg
+      description: ML-DSA parameter set (FIPS 204) for a new AKP key. Default ML-DSA-65.
+      flag: --alg
   example: |
     - name: Key and CSR for a public CA
       newen_systems.smallca.csr:

@@ -56,9 +56,24 @@ options:
     description: Path length constraint. smallca's default is 0.
     type: int
   permitted_dns:
-    description: Permitted DNS domain name constraints.
+    description: Permitted DNS domain name constraints. Without O(permitted_ip), O(excluded_ip) or O(allow_any_ip),
+      smallca also excludes every IP address.
     type: list
     elements: str
+  permitted_ip:
+    description: Permitted IP name constraints, as CIDR ranges such as V(10.0.0.0/8).
+    type: list
+    elements: str
+  excluded_ip:
+    description: Excluded IP name constraints, as CIDR ranges. With O(permitted_dns) it needs O(permitted_ip)
+      or O(allow_any_ip), because exclusions alone allow every other address.
+    type: list
+    elements: str
+  allow_any_ip:
+    description: With O(permitted_dns), leave IP addresses unconstrained apart from O(excluded_ip), instead
+      of excluding them all.
+    type: bool
+    default: false
   smallca_path:
     description: Path to the smallca binary, or a name looked up in PATH.
     type: path
@@ -122,6 +137,22 @@ not_after:
   description: Expiry time, RFC 3339 in UTC.
   returned: success
   type: str
+permitted_dns:
+  description: Permitted DNS name constraints of the CA certificate.
+  returned: success
+  type: list
+permitted_ip:
+  description: Permitted IP ranges (CIDR) of the CA certificate.
+  returned: success
+  type: list
+excluded_ip:
+  description: Excluded IP ranges (CIDR) of the CA certificate.
+  returned: success
+  type: list
+ip_constraints_defaulted:
+  description: True when smallca excluded every IP address because only DNS constraints were requested.
+  returned: success
+  type: bool
 """
 
 from ansible.module_utils.basic import AnsibleModule
@@ -169,6 +200,18 @@ ARGUMENT_SPEC = {
         'type': 'list',
         'elements': 'str',
     },
+    'permitted_ip': {
+        'type': 'list',
+        'elements': 'str',
+    },
+    'excluded_ip': {
+        'type': 'list',
+        'elements': 'str',
+    },
+    'allow_any_ip': {
+        'type': 'bool',
+        'default': False,
+    },
     'smallca_path': {
         'type': 'path',
         'default': 'smallca',
@@ -183,6 +226,9 @@ FLAGS = [
     ('not_after', '--not-after', 'str'),
     ('path_len', '--path-len', 'int'),
     ('permitted_dns', '--permitted-dns', 'list'),
+    ('permitted_ip', '--permitted-ip', 'list'),
+    ('excluded_ip', '--excluded-ip', 'list'),
+    ('allow_any_ip', '--allow-any-ip', 'bool'),
 ]
 
 

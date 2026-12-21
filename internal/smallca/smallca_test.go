@@ -195,7 +195,7 @@ func TestIntermediateLeafAndSecret(t *testing.T) {
 	out := filepath.Join(dir, "k8s")
 	args := []string{"intermediate", "create", "--root-dir", dir, "--subject", "CN=K8s Issuing CA,O=Example",
 		"--cert-out", filepath.Join(out, "k8s.crt"), "--key-out", filepath.Join(out, "k8s.key"), "--fullchain-out", filepath.Join(out, "k8s-fullchain.pem"),
-		"--permitted-dns", "example.test", "--k8s-secret-out", filepath.Join(out, "k8s-secret.yaml"), "--k8s-secret-name", "ca-key-pair",
+		"--permitted-dns", "example.test", "--permitted-ip", "192.0.2.0/24", "--k8s-secret-out", filepath.Join(out, "k8s-secret.yaml"), "--k8s-secret-name", "ca-key-pair",
 		"--k8s-secret-namespace", "cert-manager", "--password-stdin"}
 	m := mustRun(t, testPass, args...)
 	if m["changed"] != true {
@@ -240,14 +240,24 @@ func TestIntermediateLeafAndSecret(t *testing.T) {
 		"--subject", "evil.other", "--cert-out", filepath.Join(work, "evil.crt"), "--key-out", filepath.Join(work, "evil.key")); m["changed"] != true {
 		t.Fatal("evil leaf not issued")
 	}
-	rc, m, _ := run(t, "", "certificate", "verify", "--roots", filepath.Join(dir, "root.crt"), "--cert", filepath.Join(work, "evil.crt"), "--chain", filepath.Join(out, "k8s-fullchain.pem"))
-	if rc != ExitInvalid || m["valid"] != false {
-		t.Fatalf("name-constrained verify rc=%d %v", rc, m)
-	}
+	wantInvalid(t, dir, out, filepath.Join(work, "evil.crt"))
+	// So do IP constraints: an in-zone name with an IP outside 192.0.2.0/24 does not verify.
+	mustRun(t, "", "leaf", "create", "--issuer-cert", filepath.Join(out, "k8s.crt"), "--issuer-key", filepath.Join(out, "k8s.key"),
+		"--subject", "ip.example.test", "--san", "198.51.100.7", "--cert-out", filepath.Join(work, "ip.crt"), "--key-out", filepath.Join(work, "ip.key"))
+	wantInvalid(t, dir, out, filepath.Join(work, "ip.crt"))
 	// Leaves never come straight from the root.
 	if rc, _, _ := run(t, "", "leaf", "create", "--issuer-cert", filepath.Join(dir, "root.crt"), "--issuer-key", filepath.Join(out, "k8s.key"),
 		"--subject", "x.example.test", "--cert-out", filepath.Join(work, "x.crt"), "--key-out", filepath.Join(work, "x.key")); rc != 1 {
 		t.Fatalf("leaf from root rc=%d, want 1", rc)
+	}
+}
+
+// wantInvalid asserts that cert, issued by the intermediate in out, fails verification.
+func wantInvalid(t *testing.T, dir, out, cert string) {
+	t.Helper()
+	rc, m, _ := run(t, "", "certificate", "verify", "--roots", filepath.Join(dir, "root.crt"), "--cert", cert, "--chain", filepath.Join(out, "k8s-fullchain.pem"))
+	if rc != ExitInvalid || m["valid"] != false {
+		t.Fatalf("constrained verify of %s rc=%d %v", filepath.Base(cert), rc, m)
 	}
 }
 
@@ -514,6 +524,37 @@ func TestCSRCreateAndLeafSign(t *testing.T) {
 	}
 }
 
+// TestForceReissue checks --force re-issues a fresh leaf (new serial) on both
+// leaf commands, that leaf create keeps the key, and that runs without it stay
+// idempotent.
+func TestForceReissue(t *testing.T) {
+	caCrt, caKey, _ := issuer(t)
+	w := t.TempDir()
+	key, crt := filepath.Join(w, "f.key"), filepath.Join(w, "f.crt")
+	create := []string{"leaf", "create", "--issuer-cert", caCrt, "--issuer-key", caKey, "--subject", "f.example.test",
+		"--cert-out", crt, "--key-out", key}
+	first := mustRun(t, "", create...)
+	keyBefore, _ := os.ReadFile(key)
+	forced := mustRun(t, "", append(create, "--force")...)
+	if forced["changed"] != true || forced["serial"] == first["serial"] {
+		t.Fatalf("leaf create --force did not re-issue: %v", forced)
+	}
+	if keyAfter, _ := os.ReadFile(key); !bytes.Equal(keyBefore, keyAfter) {
+		t.Fatal("leaf create --force replaced the key")
+	}
+	if m := mustRun(t, "", create...); m["changed"] != false {
+		t.Fatal("run without --force after a forced one changed")
+	}
+
+	csr, signed := filepath.Join(w, "s.csr"), filepath.Join(w, "s.crt")
+	mustRun(t, "", "csr", "create", "--subject", "s.example.test", "--key-out", filepath.Join(w, "s.key"), "--csr-out", csr)
+	sign := []string{"leaf", "sign", "--issuer-cert", caCrt, "--issuer-key", caKey, "--csr", csr, "--cert-out", signed}
+	first = mustRun(t, "", sign...)
+	if forced = mustRun(t, "", append(sign, "--force")...); forced["changed"] != true || forced["serial"] == first["serial"] {
+		t.Fatalf("leaf sign --force did not re-issue: %v", forced)
+	}
+}
+
 func TestMatchMismatch(t *testing.T) {
 	caCrt, caKey, _ := issuer(t)
 	if rc, m, _ := run(t, "", "certificate", "match", "--cert", caCrt, "--key", caKey); rc != 0 || m["match"] != true {
@@ -679,6 +720,46 @@ func TestMTLSLive(t *testing.T) {
 	if rc != ExitInvalid || m["valid"] != false {
 		t.Fatalf("live rejected rc=%d %v", rc, m)
 	}
+}
+
+// TestMLDSAChain issues an ML-DSA root, intermediate, CSR and leaf, verifies
+// the chain in Go and, when OpenSSL 3.5 or later is on PATH, in OpenSSL too.
+func TestMLDSAChain(t *testing.T) {
+	dir := initRoot(t, "--kty", "AKP", "--alg", "ML-DSA-87")
+	w := t.TempDir()
+	caCrt, caKey := filepath.Join(w, "ca.crt"), filepath.Join(w, "ca.key")
+	mustRun(t, testPass, "intermediate", "create", "--root-dir", dir, "--subject", "CN=PQ CA", "--kty", "AKP",
+		"--cert-out", caCrt, "--key-out", caKey, "--fullchain-out", filepath.Join(w, "ca-full.pem"), "--password-stdin")
+	key, csr, crt := filepath.Join(w, "app.key"), filepath.Join(w, "app.csr"), filepath.Join(w, "app.crt")
+	mustRun(t, "", "csr", "create", "--subject", "CN=app.example.test", "--san", "app.example.test", "--kty", "AKP", "--alg", "ML-DSA-44",
+		"--key-out", key, "--csr-out", csr)
+	signArgs := []string{"leaf", "sign", "--issuer-cert", caCrt, "--issuer-key", caKey, "--csr", csr, "--cert-out", crt,
+		"--fullchain-out", filepath.Join(w, "app-full.pem")}
+	if m := mustRun(t, "", signArgs...); m["changed"] != true {
+		t.Fatal("ML-DSA leaf not signed")
+	}
+	if m := mustRun(t, "", signArgs...); m["changed"] != false {
+		t.Fatal("ML-DSA leaf sign re-run changed")
+	}
+	m := mustRun(t, "", "certificate", "verify", "--roots", filepath.Join(dir, "root.crt"), "--cert", filepath.Join(w, "app-full.pem"), "--host", "app.example.test")
+	if m["valid"] != true || len(m["chain"].([]any)) != 3 {
+		t.Fatalf("ML-DSA verify %v", m)
+	}
+	if m = mustRun(t, "", "certificate", "match", "--cert", crt, "--key", key, "--csr", csr); m["match"] != true {
+		t.Fatalf("ML-DSA match %v", m)
+	}
+	certs := mustRun(t, "", "certificate", "inspect", "--file", filepath.Join(w, "app-full.pem"), "--json")["certificates"].([]any)
+	if k := certs[0].(map[string]any)["key"]; k != "ML-DSA-44" {
+		t.Fatalf("leaf key %v", k)
+	}
+	if k := certs[1].(map[string]any)["key"]; k != "ML-DSA-65" {
+		t.Fatalf("intermediate key %v", k)
+	}
+	if out, err := exec.Command("openssl", "list", "-signature-algorithms").CombinedOutput(); err != nil || !strings.Contains(string(out), "ML-DSA-65") {
+		t.Skip("openssl on PATH cannot handle ML-DSA (needs OpenSSL 3.5 or later)")
+	}
+	openssl(t, "verify", "-CAfile", filepath.Join(dir, "root.crt"), "-untrusted", filepath.Join(w, "ca-full.pem"), "-verify_hostname", "app.example.test", crt)
+	openssl(t, "pkey", "-in", key, "-noout")
 }
 
 // TestDryRun: --dry-run reports the change it would make and writes nothing.

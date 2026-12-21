@@ -6,6 +6,7 @@ package csrutil
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -66,6 +67,7 @@ func checkKey(pub any) error {
 		if k.Curve != elliptic.P256() && k.Curve != elliptic.P384() {
 			return fmt.Errorf("ECDSA curve %s not allowed", k.Curve.Params().Name)
 		}
+	case *mldsa.PublicKey: // all three FIPS 204 parameter sets are allowed
 	default:
 		return fmt.Errorf("public key type %T not allowed", pub)
 	}

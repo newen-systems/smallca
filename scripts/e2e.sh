@@ -35,7 +35,7 @@ for pass in 1 2; do
   [ "$pass" = 1 ] && c=true || c=false
   expect 0 $c -- root create --root-dir ca --subject "CN=E2E Root,O=Example" --password-file root.pass
   expect 0 $c -- intermediate create --root-dir ca --subject "CN=E2E Issuing" --cert-out i.crt --key-out i.key \
-    --fullchain-out i-full.pem --permitted-dns example.test --password-file root.pass
+    --fullchain-out i-full.pem --permitted-dns example.test --permitted-ip 192.0.2.0/24 --password-file root.pass
   expect 0 $c -- leaf create --issuer-cert i.crt --issuer-key i.key --subject api.example.test --san 192.0.2.40 \
     --cert-out s.crt --key-out s.key --fullchain-out s-full.pem
   expect 0 $c -- leaf create --issuer-cert i.crt --issuer-key i.key --subject "CN=agent" --san agent.example.test \

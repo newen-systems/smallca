@@ -202,6 +202,57 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
+// cidrList is a repeatable flag of CIDR ranges that also splits on commas.
+type cidrList []*net.IPNet
+
+func (c *cidrList) String() string { return strings.Join(ipStrings(*c), ",") }
+func (c *cidrList) Set(v string) error {
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		ip, n, err := net.ParseCIDR(p)
+		if err != nil {
+			return fmt.Errorf("%q is not a CIDR range such as 10.0.0.0/8 or fd00::/8", p)
+		}
+		// An IPv4-mapped IPv6 range is encoded as 16 bytes and never matches a
+		// 4-byte IPv4 SAN, so it would silently permit or exclude nothing.
+		if ip.To4() != nil && len(n.IP) == net.IPv6len {
+			return fmt.Errorf("%q is an IPv4-mapped IPv6 range; write it as an IPv4 range", p)
+		}
+		if !ip.Equal(n.IP) {
+			return fmt.Errorf("%q has host bits set; did you mean %s?", p, n)
+		}
+		*c = append(*c, n)
+	}
+	return nil
+}
+
+// constraintFlags registers the name-constraint flags of intermediate create and sign.
+func constraintFlags(fs *flag.FlagSet) func() NameConstraints {
+	var dns stringList
+	var permIP, exclIP cidrList
+	fs.Var(&dns, "permitted-dns", "permitted DNS `domain` name constraint (repeatable or comma-separated)")
+	fs.Var(&permIP, "permitted-ip", "permitted IP `CIDR` name constraint (repeatable or comma-separated)")
+	fs.Var(&exclIP, "excluded-ip", "excluded IP `CIDR` name constraint (repeatable or comma-separated)")
+	anyIP := fs.Bool("allow-any-ip", false, "with --permitted-dns, do not exclude all IP addresses (only those in --excluded-ip)")
+	return func() NameConstraints {
+		return NameConstraints{PermittedDNS: dns, PermittedIP: permIP, ExcludedIP: exclIP, AnyIP: *anyIP}
+	}
+}
+
+// constraintsHelp is the name-constraint paragraph shared by intermediate create and sign.
+const constraintsHelp = `Name constraints (critical): --permitted-dns limits the DNS names the CA can
+issue for. A DNS constraint does not limit IP addresses, so when --permitted-dns
+is given without --permitted-ip or --excluded-ip, smallca also excludes
+0.0.0.0/0 and ::/0 and reports "ip_constraints_defaulted": true. Add
+--permitted-ip to allow some ranges (--excluded-ip then carves out of them),
+or --allow-any-ip to keep IP addresses unconstrained apart from any
+--excluded-ip. A kept certificate with DNS but no IP constraints (made by an
+earlier smallca, or with --allow-any-ip) is reported in "warnings". IP flags
+without --permitted-dns leave DNS names unconstrained. URI and email names
+are not constrained; see docs/howto/step-ca-pairing.md.`
+
 // required reports every missing required flag at once.
 func required(e *env, pairs ...string) int {
 	var missing []string
@@ -216,12 +267,13 @@ func required(e *env, pairs ...string) int {
 	return cont
 }
 
-// keyFlags registers --kty, --crv and --size.
+// keyFlags registers --kty, --crv, --size and --alg.
 func keyFlags(fs *flag.FlagSet, defCrv string) func(e *env) (KeySpec, int) {
 	var s KeySpec
-	fs.StringVar(&s.Kty, "kty", "EC", "key `type`: EC or RSA")
+	fs.StringVar(&s.Kty, "kty", "EC", "key `type`: EC, RSA or AKP (ML-DSA)")
 	fs.StringVar(&s.Crv, "crv", "", "EC `curve`: P-256 or P-384 (default "+defCrv+")")
 	fs.IntVar(&s.Size, "size", 0, "RSA key size in `bits`: 2048, 3072 or 4096 (default 3072)")
+	fs.StringVar(&s.Alg, "alg", "", "AKP `algorithm`: ML-DSA-44, ML-DSA-65 or ML-DSA-87 (default ML-DSA-65)")
 	return func(e *env) (KeySpec, int) {
 		r, err := s.Resolve(defCrv)
 		if err != nil {
@@ -406,8 +458,8 @@ var intermediateSign = &command{
 --root-dir. The subject is copied byte-for-byte from the CSR, because FreeIPA
 compares the DER. CSR extensions are never copied: the certificate gets
 CA:TRUE (critical) with --path-len, keyUsage keyCertSign and cRLSign
-(critical), optional critical DNS name constraints, a subject key identifier
-from the CSR key and an authority key identifier from the root.
+(critical), optional critical DNS and IP name constraints, a subject key
+identifier from the CSR key and an authority key identifier from the root.
 
 The CSR must be PEM ("CERTIFICATE REQUEST" or "NEW CERTIFICATE REQUEST") or
 bare DER, hold exactly one request with a valid signature, use RSA of 2048
@@ -417,7 +469,11 @@ Idempotency: if --cert-out already holds a certificate for the same CSR key
 and subject, with the same profile, signed by this root, and outside its
 renewal window (30 days before expiry, or the last third of its lifetime if
 shorter), nothing is re-signed. A new CSR or changed profile re-signs and
-overwrites --cert-out.`,
+overwrites --cert-out. A certificate signed before smallca set IP constraints
+is kept, with a warning, when only the IP default differs: delete it to
+re-sign.
+
+` + constraintsHelp,
 	examples: `  # FreeIPA external CA: sign the CSR, write the cert and the issuer chain
   smallca intermediate sign --root-dir ./ca --csr ipa.csr \
     --cert-out ipa.crt --chain-out ipa-chain.pem --password-file ./root.pass
@@ -436,8 +492,7 @@ overwrites --cert-out.`,
 		fullOut := fs.String(flagFullchainOut, "", "write the signed certificate then the root to this `file`")
 		notAfter := notAfterFlag(fs, "10y", "certificate")
 		pathLen := fs.Int("path-len", 0, "path length constraint of the signed CA (1 allows FreeIPA lightweight sub-CAs)")
-		var dns stringList
-		fs.Var(&dns, "permitted-dns", "permitted DNS `domain` name constraint (repeatable or comma-separated)")
+		constraints := constraintFlags(fs)
 		getRoot := rootFlags(fs)
 		return func(e *env) int {
 			if rc := required(e, "csr", *csr, flagCertOut, *certOut); rc != cont {
@@ -452,7 +507,7 @@ overwrites --cert-out.`,
 				return rc
 			}
 			res, err := SignCSR(root, SignOptions{CSRPath: *csr, CertOut: *certOut, ChainOut: *chainOut,
-				FullchainOut: *fullOut, Validity: v, PathLen: *pathLen, PermittedDNS: dns})
+				FullchainOut: *fullOut, Validity: v, PathLen: *pathLen, Constraints: constraints()})
 			if err != nil {
 				return fail(e, "sign_failed", err)
 			}
@@ -478,7 +533,11 @@ Idempotency: an existing key and certificate are kept when the key matches the
 certificate, the subject and profile equal the request, and the certificate is
 signed by this root and outside its renewal window. An existing pair that
 fails any check is an error: smallca never silently replaces a CA key that
-something may already trust. Move it aside to re-issue.`,
+something may already trust. Move it aside to re-issue. An intermediate made
+before smallca set IP constraints is kept, with a warning, when only the IP
+default differs.
+
+` + constraintsHelp,
 	examples: `  # Intermediate for a cert-manager CA Issuer, limited to example.test names
   smallca intermediate create --root-dir ./ca --subject "CN=Example Issuing CA" \
     --cert-out k8s/ca.crt --key-out k8s/ca.key --fullchain-out k8s/ca-fullchain.pem \
@@ -497,8 +556,7 @@ something may already trust. Move it aside to re-issue.`,
 		key := keyFlags(fs, "P-384")
 		notAfter := notAfterFlag(fs, "10y", "certificate")
 		pathLen := fs.Int("path-len", 0, "path length constraint of the intermediate")
-		var dns stringList
-		fs.Var(&dns, "permitted-dns", "permitted DNS `domain` name constraint (repeatable or comma-separated)")
+		constraints := constraintFlags(fs)
 		secretOut := fs.String("k8s-secret-out", "", "also write a kubernetes.io/tls Secret manifest to this `file`")
 		secretName := fs.String("k8s-secret-name", "", "metadata.name of the Secret")
 		secretNS := fs.String("k8s-secret-namespace", "", "metadata.namespace of the Secret (optional)")
@@ -523,7 +581,7 @@ something may already trust. Move it aside to re-issue.`,
 				return rc
 			}
 			res, err := Intermediate(root, IntermediateOptions{Subject: *subject, CertOut: *certOut, KeyOut: *keyOut,
-				ChainOut: *chainOut, FullchainOut: *fullOut, Key: k, Validity: v, PathLen: *pathLen, PermittedDNS: dns,
+				ChainOut: *chainOut, FullchainOut: *fullOut, Key: k, Validity: v, PathLen: *pathLen, Constraints: constraints(),
 				SecretOut: *secretOut, SecretName: *secretName, SecretNS: *secretNS})
 			if err != nil {
 				return fail(e, "intermediate_failed", err)
@@ -553,7 +611,8 @@ enough. Other common names, such as "backup-agent", are not. Each
 Idempotency: the key at --key-out is reused when it exists. The certificate is
 kept when it matches that key, the same subject, SANs and usages, is signed by
 --issuer-cert and is outside its renewal window (30 days before expiry, or the last
-third of its lifetime if shorter); otherwise it is re-issued.`,
+third of its lifetime if shorter); otherwise it is re-issued. --force re-issues the
+certificate now regardless, keeping the key; delete --key-out to rotate the key too.`,
 	examples: `  # Server certificate with two DNS names and an IP
   smallca leaf create --issuer-cert k8s/ca.crt --issuer-key k8s/ca.key --subject web.example.test \
     --san web.example.test --san www.example.test --san 192.0.2.10 \
@@ -561,7 +620,11 @@ third of its lifetime if shorter); otherwise it is re-issued.`,
 
   # mTLS client certificate valid for 30 days
   smallca leaf create --issuer-cert k8s/ca.crt --issuer-key k8s/ca.key --subject "CN=backup-agent,O=Example" \
-    --purpose client --not-after 30d --cert-out agent.crt --key-out agent.key`,
+    --purpose client --not-after 30d --cert-out agent.crt --key-out agent.key
+
+  # Re-issue now, before the renewal window, keeping the key
+  smallca leaf create --issuer-cert k8s/ca.crt --issuer-key k8s/ca.key --subject web.example.test \
+    --cert-out web.crt --key-out web.key --force`,
 	output: `{"schema_version":1,"changed":true,"key":"web.key","cert":"web.crt","fullchain":"web-fullchain.pem",
  "subject":"CN=web.example.test","dns_names":["web.example.test","www.example.test"],
  "ip_addresses":["192.0.2.10"],"serial":"...","fingerprint_sha256":"sha256:...","not_after":"..."}`,
@@ -578,6 +641,7 @@ third of its lifetime if shorter); otherwise it is re-issued.`,
 		key := keyFlags(fs, "P-256")
 		notAfter := notAfterFlag(fs, "90d", "certificate")
 		purpose := fs.String("purpose", "server", "what the certificate is for: `server`, client or both (mTLS peers that accept and make connections)")
+		force := fs.Bool("force", false, "re-issue the certificate now even if the existing one would be kept (the key is reused)")
 		return func(e *env) int {
 			if rc := required(e, flagIssuerCert, *caCert, flagIssuerKey, *caKey, "subject", *subject, flagCertOut, *certOut, flagKeyOut, *keyOut); rc != cont {
 				return rc
@@ -595,7 +659,8 @@ third of its lifetime if shorter); otherwise it is re-issued.`,
 				return rc
 			}
 			res, err := Leaf(LeafOptions{CACert: *caCert, CAKey: *caKey, Subject: *subject, DNS: dns, IPs: ips,
-				CertOut: *certOut, KeyOut: *keyOut, ChainOut: *chainOut, FullchainOut: *fullOut, Validity: v, Key: k, Purpose: *purpose})
+				CertOut: *certOut, KeyOut: *keyOut, ChainOut: *chainOut, FullchainOut: *fullOut, Validity: v, Key: k, Purpose: *purpose,
+				Force: *force})
 			if err != nil {
 				return fail(e, "leaf_failed", err)
 			}
@@ -786,7 +851,8 @@ The CSR must hold one request with a valid signature, RSA of 2048 bits or more
 or ECDSA P-256/P-384, and no unknown critical extension.
 
 Idempotency: an existing --cert-out for the same key, subject, SANs and usages,
-signed by --issuer-cert and outside its renewal window, is kept.`,
+signed by --issuer-cert and outside its renewal window, is kept. --force re-issues
+it now regardless.`,
 	examples: `  # Sign a CSR from a switch, keeping the names it asked for
   smallca leaf sign --issuer-cert issuing.crt --issuer-key issuing.key --csr switch1.csr \
     --cert-out switch1.crt --fullchain-out switch1-fullchain.pem
@@ -808,6 +874,7 @@ signed by --issuer-cert and outside its renewal window, is kept.`,
 		fullOut := fs.String(flagFullchainOut, "", "write the certificate then the intermediate to this `file`")
 		notAfter := notAfterFlag(fs, "90d", "certificate")
 		purpose := fs.String("purpose", "server", "what the certificate is for: `server`, client or both (mTLS peers that accept and make connections)")
+		force := fs.Bool("force", false, "re-issue the certificate now even if the existing one would be kept")
 		return func(e *env) int {
 			if rc := required(e, flagIssuerCert, *caCert, flagIssuerKey, *caKey, "csr", *csr, flagCertOut, *certOut); rc != cont {
 				return rc
@@ -818,7 +885,7 @@ signed by --issuer-cert and outside its renewal window, is kept.`,
 			}
 			dns, ips := splitSANs(sans)
 			res, err := LeafSign(LeafSignOptions{CACert: *caCert, CAKey: *caKey, CSRPath: *csr, DNS: dns, IPs: ips,
-				CertOut: *certOut, ChainOut: *chainOut, FullchainOut: *fullOut, Validity: v, Purpose: *purpose})
+				CertOut: *certOut, ChainOut: *chainOut, FullchainOut: *fullOut, Validity: v, Purpose: *purpose, Force: *force})
 			if err != nil {
 				return fail(e, "sign_failed", err)
 			}

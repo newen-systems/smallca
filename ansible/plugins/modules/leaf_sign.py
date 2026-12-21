@@ -53,6 +53,11 @@ options:
     description: Validity as a duration (V(90d), V(10y), V(36h)) or an RFC 3339 time. Capped at the issuer's
       expiry. smallca's default is V(90d).
     type: str
+  force:
+    description: Re-issue the certificate now even if the existing one would be kept. The key is reused.
+      The task then reports changed on every run, so set it for a one-off re-issue, not permanently.
+    type: bool
+    default: false
   smallca_path:
     description: Path to the smallca binary, or a name looked up in PATH.
     type: path
@@ -159,6 +164,10 @@ ARGUMENT_SPEC = {
     'not_after': {
         'type': 'str',
     },
+    'force': {
+        'type': 'bool',
+        'default': False,
+    },
     'smallca_path': {
         'type': 'path',
         'default': 'smallca',
@@ -175,6 +184,7 @@ FLAGS = [
     ('chain_out', '--chain-out', 'str'),
     ('fullchain_out', '--fullchain-out', 'str'),
     ('not_after', '--not-after', 'str'),
+    ('force', '--force', 'bool'),
 ]
 
 

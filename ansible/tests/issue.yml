@@ -14,9 +14,17 @@
     cert_out: "{{ w }}/issuing.crt"
     key_out: "{{ w }}/issuing.key"
     permitted_dns: [example.test]
+    permitted_ip: [192.0.2.0/24]
     k8s_secret_out: "{{ w }}/issuing-secret.yaml"
     k8s_secret_name: integration-ca
   register: r_int
+
+- name: Assert the intermediate carries the IP constraint
+  ansible.builtin.assert:
+    that:
+      - r_int.permitted_dns == ['example.test']
+      - r_int.permitted_ip == ['192.0.2.0/24']
+      - r_int.ip_constraints_defaulted is not defined
 
 - name: Server leaf
   newen_systems.smallca.leaf:

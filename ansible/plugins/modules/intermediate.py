@@ -54,11 +54,13 @@ options:
     description: Intermediate then root.
     type: path
   kty:
-    description: Key type for a new key. smallca's default is EC.
+    description: Key type for a new key. smallca's default is EC. AKP (RFC 9964) is opt-in post-quantum
+      ML-DSA signing.
     type: str
     choices:
     - EC
     - RSA
+    - AKP
   crv:
     description: EC curve for a new key.
     type: str
@@ -72,6 +74,13 @@ options:
     - 2048
     - 3072
     - 4096
+  alg:
+    description: ML-DSA parameter set (FIPS 204) for a new AKP key. Default ML-DSA-65.
+    type: str
+    choices:
+    - ML-DSA-44
+    - ML-DSA-65
+    - ML-DSA-87
   not_after:
     description: Validity as a duration (V(90d), V(10y), V(36h)) or an RFC 3339 time. Capped at the issuer's
       expiry. smallca's default is V(10y).
@@ -80,9 +89,24 @@ options:
     description: Path length constraint. smallca's default is 0.
     type: int
   permitted_dns:
-    description: Permitted DNS domain name constraints.
+    description: Permitted DNS domain name constraints. Without O(permitted_ip), O(excluded_ip) or O(allow_any_ip),
+      smallca also excludes every IP address.
     type: list
     elements: str
+  permitted_ip:
+    description: Permitted IP name constraints, as CIDR ranges such as V(10.0.0.0/8).
+    type: list
+    elements: str
+  excluded_ip:
+    description: Excluded IP name constraints, as CIDR ranges. With O(permitted_dns) it needs O(permitted_ip)
+      or O(allow_any_ip), because exclusions alone allow every other address.
+    type: list
+    elements: str
+  allow_any_ip:
+    description: With O(permitted_dns), leave IP addresses unconstrained apart from O(excluded_ip), instead
+      of excluding them all.
+    type: bool
+    default: false
   k8s_secret_out:
     description: Also write a kubernetes.io/tls Secret manifest here, mode 0600.
     type: path
@@ -163,6 +187,22 @@ not_after:
   description: Expiry time, RFC 3339 in UTC.
   returned: success
   type: str
+permitted_dns:
+  description: Permitted DNS name constraints of the CA certificate.
+  returned: success
+  type: list
+permitted_ip:
+  description: Permitted IP ranges (CIDR) of the CA certificate.
+  returned: success
+  type: list
+excluded_ip:
+  description: Excluded IP ranges (CIDR) of the CA certificate.
+  returned: success
+  type: list
+ip_constraints_defaulted:
+  description: True when smallca excluded every IP address because only DNS constraints were requested.
+  returned: success
+  type: bool
 """
 
 from ansible.module_utils.basic import AnsibleModule
@@ -206,7 +246,7 @@ ARGUMENT_SPEC = {
     },
     'kty': {
         'type': 'str',
-        'choices': ['EC', 'RSA'],
+        'choices': ['EC', 'RSA', 'AKP'],
     },
     'crv': {
         'type': 'str',
@@ -215,6 +255,10 @@ ARGUMENT_SPEC = {
     'size': {
         'type': 'int',
         'choices': [2048, 3072, 4096],
+    },
+    'alg': {
+        'type': 'str',
+        'choices': ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'],
     },
     'not_after': {
         'type': 'str',
@@ -225,6 +269,18 @@ ARGUMENT_SPEC = {
     'permitted_dns': {
         'type': 'list',
         'elements': 'str',
+    },
+    'permitted_ip': {
+        'type': 'list',
+        'elements': 'str',
+    },
+    'excluded_ip': {
+        'type': 'list',
+        'elements': 'str',
+    },
+    'allow_any_ip': {
+        'type': 'bool',
+        'default': False,
     },
     'k8s_secret_out': {
         'type': 'path',
@@ -251,9 +307,13 @@ FLAGS = [
     ('kty', '--kty', 'str'),
     ('crv', '--crv', 'str'),
     ('size', '--size', 'int'),
+    ('alg', '--alg', 'str'),
     ('not_after', '--not-after', 'str'),
     ('path_len', '--path-len', 'int'),
     ('permitted_dns', '--permitted-dns', 'list'),
+    ('permitted_ip', '--permitted-ip', 'list'),
+    ('excluded_ip', '--excluded-ip', 'list'),
+    ('allow_any_ip', '--allow-any-ip', 'bool'),
     ('k8s_secret_out', '--k8s-secret-out', 'str'),
     ('k8s_secret_name', '--k8s-secret-name', 'str'),
     ('k8s_secret_namespace', '--k8s-secret-namespace', 'str'),

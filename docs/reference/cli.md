@@ -60,12 +60,14 @@ DESCRIPTION
   It never overwrites an existing root.
 
 FLAGS
+  --alg ALGORITHM
+      AKP algorithm: ML-DSA-44, ML-DSA-65 or ML-DSA-87 (default ML-DSA-65)
   --crv CURVE
       EC curve: P-256 or P-384 (default P-384)
   --dry-run
       report what would change without writing any file
   --kty TYPE
-      key type: EC or RSA (default EC)
+      key type: EC, RSA or AKP (ML-DSA) (default EC)
   --not-after DURATION
       root validity: a duration (90d, 10y, 36h) or an RFC 3339 time; capped at the issuer's expiry (default 20y)
   --password-fd FD
@@ -117,8 +119,8 @@ DESCRIPTION
   --root-dir. The subject is copied byte-for-byte from the CSR, because FreeIPA
   compares the DER. CSR extensions are never copied: the certificate gets
   CA:TRUE (critical) with --path-len, keyUsage keyCertSign and cRLSign
-  (critical), optional critical DNS name constraints, a subject key identifier
-  from the CSR key and an authority key identifier from the root.
+  (critical), optional critical DNS and IP name constraints, a subject key
+  identifier from the CSR key and an authority key identifier from the root.
 
   The CSR must be PEM ("CERTIFICATE REQUEST" or "NEW CERTIFICATE REQUEST") or
   bare DER, hold exactly one request with a valid signature, use RSA of 2048
@@ -128,9 +130,24 @@ DESCRIPTION
   and subject, with the same profile, signed by this root, and outside its
   renewal window (30 days before expiry, or the last third of its lifetime if
   shorter), nothing is re-signed. A new CSR or changed profile re-signs and
-  overwrites --cert-out.
+  overwrites --cert-out. A certificate signed before smallca set IP constraints
+  is kept, with a warning, when only the IP default differs: delete it to
+  re-sign.
+
+  Name constraints (critical): --permitted-dns limits the DNS names the CA can
+  issue for. A DNS constraint does not limit IP addresses, so when --permitted-dns
+  is given without --permitted-ip or --excluded-ip, smallca also excludes
+  0.0.0.0/0 and ::/0 and reports "ip_constraints_defaulted": true. Add
+  --permitted-ip to allow some ranges (--excluded-ip then carves out of them),
+  or --allow-any-ip to keep IP addresses unconstrained apart from any
+  --excluded-ip. A kept certificate with DNS but no IP constraints (made by an
+  earlier smallca, or with --allow-any-ip) is reported in "warnings". IP flags
+  without --permitted-dns leave DNS names unconstrained. URI and email names
+  are not constrained; see docs/howto/step-ca-pairing.md.
 
 FLAGS
+  --allow-any-ip
+      with --permitted-dns, do not exclude all IP addresses (only those in --excluded-ip)
   --cert-out FILE
       write the signed CA certificate (PEM) to this file
   --chain-out FILE
@@ -139,6 +156,8 @@ FLAGS
       subordinate-CA CSR file (PEM or DER)
   --dry-run
       report what would change without writing any file
+  --excluded-ip CIDR
+      excluded IP CIDR name constraint (repeatable or comma-separated)
   --fullchain-out FILE
       write the signed certificate then the root to this file
   --not-after DURATION
@@ -153,6 +172,8 @@ FLAGS
       path length constraint of the signed CA (1 allows FreeIPA lightweight sub-CAs)
   --permitted-dns DOMAIN
       permitted DNS domain name constraint (repeatable or comma-separated)
+  --permitted-ip CIDR
+      permitted IP CIDR name constraint (repeatable or comma-separated)
   --quiet
       print nothing on stdout; rely on the exit code
   --root-cert FILE
@@ -204,9 +225,26 @@ DESCRIPTION
   certificate, the subject and profile equal the request, and the certificate is
   signed by this root and outside its renewal window. An existing pair that
   fails any check is an error: smallca never silently replaces a CA key that
-  something may already trust. Move it aside to re-issue.
+  something may already trust. Move it aside to re-issue. An intermediate made
+  before smallca set IP constraints is kept, with a warning, when only the IP
+  default differs.
+
+  Name constraints (critical): --permitted-dns limits the DNS names the CA can
+  issue for. A DNS constraint does not limit IP addresses, so when --permitted-dns
+  is given without --permitted-ip or --excluded-ip, smallca also excludes
+  0.0.0.0/0 and ::/0 and reports "ip_constraints_defaulted": true. Add
+  --permitted-ip to allow some ranges (--excluded-ip then carves out of them),
+  or --allow-any-ip to keep IP addresses unconstrained apart from any
+  --excluded-ip. A kept certificate with DNS but no IP constraints (made by an
+  earlier smallca, or with --allow-any-ip) is reported in "warnings". IP flags
+  without --permitted-dns leave DNS names unconstrained. URI and email names
+  are not constrained; see docs/howto/step-ca-pairing.md.
 
 FLAGS
+  --alg ALGORITHM
+      AKP algorithm: ML-DSA-44, ML-DSA-65 or ML-DSA-87 (default ML-DSA-65)
+  --allow-any-ip
+      with --permitted-dns, do not exclude all IP addresses (only those in --excluded-ip)
   --cert-out FILE
       write the intermediate certificate (PEM) to this file
   --chain-out FILE
@@ -215,6 +253,8 @@ FLAGS
       EC curve: P-256 or P-384 (default P-384)
   --dry-run
       report what would change without writing any file
+  --excluded-ip CIDR
+      excluded IP CIDR name constraint (repeatable or comma-separated)
   --fullchain-out FILE
       write the intermediate then the root to this file
   --k8s-secret-name NAME
@@ -226,7 +266,7 @@ FLAGS
   --key-out FILE
       write the unencrypted intermediate key (PEM, mode 0600) to this file
   --kty TYPE
-      key type: EC or RSA (default EC)
+      key type: EC, RSA or AKP (ML-DSA) (default EC)
   --not-after DURATION
       certificate validity: a duration (90d, 10y, 36h) or an RFC 3339 time; capped at the issuer's expiry (default 10y)
   --password-fd FD
@@ -239,6 +279,8 @@ FLAGS
       path length constraint of the intermediate
   --permitted-dns DOMAIN
       permitted DNS domain name constraint (repeatable or comma-separated)
+  --permitted-ip CIDR
+      permitted IP CIDR name constraint (repeatable or comma-separated)
   --quiet
       print nothing on stdout; rely on the exit code
   --root-cert FILE
@@ -295,9 +337,12 @@ DESCRIPTION
   Idempotency: the key at --key-out is reused when it exists. The certificate is
   kept when it matches that key, the same subject, SANs and usages, is signed by
   --issuer-cert and is outside its renewal window (30 days before expiry, or the last
-  third of its lifetime if shorter); otherwise it is re-issued.
+  third of its lifetime if shorter); otherwise it is re-issued. --force re-issues the
+  certificate now regardless, keeping the key; delete --key-out to rotate the key too.
 
 FLAGS
+  --alg ALGORITHM
+      AKP algorithm: ML-DSA-44, ML-DSA-65 or ML-DSA-87 (default ML-DSA-65)
   --cert-out FILE
       write the certificate (PEM) to this file
   --chain-out FILE
@@ -306,6 +351,8 @@ FLAGS
       EC curve: P-256 or P-384 (default P-256)
   --dry-run
       report what would change without writing any file
+  --force
+      re-issue the certificate now even if the existing one would be kept (the key is reused)
   --fullchain-out FILE
       write the certificate then the intermediate to this file (what a server presents)
   --issuer-cert FILE
@@ -315,7 +362,7 @@ FLAGS
   --key-out FILE
       write the private key (PEM, mode 0600) to this file; reused if present
   --kty TYPE
-      key type: EC or RSA (default EC)
+      key type: EC, RSA or AKP (ML-DSA) (default EC)
   --not-after DURATION
       certificate validity: a duration (90d, 10y, 36h) or an RFC 3339 time; capped at the issuer's expiry (default 90d)
   --purpose SERVER
@@ -338,6 +385,10 @@ EXAMPLES
   # mTLS client certificate valid for 30 days
   smallca leaf create --issuer-cert k8s/ca.crt --issuer-key k8s/ca.key --subject "CN=backup-agent,O=Example" \
     --purpose client --not-after 30d --cert-out agent.crt --key-out agent.key
+
+  # Re-issue now, before the renewal window, keeping the key
+  smallca leaf create --issuer-cert k8s/ca.crt --issuer-key k8s/ca.key --subject web.example.test \
+    --cert-out web.crt --key-out web.key --force
 
 OUTPUT
   {"schema_version":1,"changed":true,"key":"web.key","cert":"web.crt","fullchain":"web-fullchain.pem",
@@ -372,7 +423,8 @@ DESCRIPTION
   or ECDSA P-256/P-384, and no unknown critical extension.
 
   Idempotency: an existing --cert-out for the same key, subject, SANs and usages,
-  signed by --issuer-cert and outside its renewal window, is kept.
+  signed by --issuer-cert and outside its renewal window, is kept. --force re-issues
+  it now regardless.
 
 FLAGS
   --cert-out FILE
@@ -383,6 +435,8 @@ FLAGS
       certificate signing request file (PEM or DER)
   --dry-run
       report what would change without writing any file
+  --force
+      re-issue the certificate now even if the existing one would be kept
   --fullchain-out FILE
       write the certificate then the intermediate to this file
   --issuer-cert FILE
@@ -438,6 +492,8 @@ DESCRIPTION
   the same subject and SANs is kept.
 
 FLAGS
+  --alg ALGORITHM
+      AKP algorithm: ML-DSA-44, ML-DSA-65 or ML-DSA-87 (default ML-DSA-65)
   --crv CURVE
       EC curve: P-256 or P-384 (default P-256)
   --csr-out FILE
@@ -447,7 +503,7 @@ FLAGS
   --key-out FILE
       write the private key (PEM, mode 0600) to this file; reused if present
   --kty TYPE
-      key type: EC or RSA (default EC)
+      key type: EC, RSA or AKP (ML-DSA) (default EC)
   --quiet
       print nothing on stdout; rely on the exit code
   --san NAME

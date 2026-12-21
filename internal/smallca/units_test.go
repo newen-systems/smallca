@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -61,27 +62,34 @@ func TestCheckPathLenAndProfile(t *testing.T) {
 		}
 	}
 	zero, _ := selfSigned(t, time.Now().Add(time.Hour), 0)
-	if !sameCAProfile(zero, 0, nil) || sameCAProfile(zero, 1, nil) || sameCAProfile(zero, 0, []string{"x"}) {
+	same := func(c *x509.Certificate, pl int, nc NameConstraints) bool {
+		m, _ := sameCAProfile(c, pl, nc, false)
+		return m
+	}
+	if !same(zero, 0, NameConstraints{}) || same(zero, 1, NameConstraints{}) || same(zero, 0, NameConstraints{PermittedDNS: []string{"x"}}) {
 		t.Fatal("sameCAProfile with path length 0")
 	}
-	if !sameCAProfile(unlimited, -1, nil) {
+	if !same(unlimited, -1, NameConstraints{}) {
 		t.Fatal("sameCAProfile unconstrained")
 	}
 }
 
 func TestKeySpecResolve(t *testing.T) {
 	good := map[KeySpec]KeySpec{
-		{}:                        {Kty: "EC", Crv: "P-384"},
-		{Kty: "ec", Crv: "P-256"}: {Kty: "EC", Crv: "P-256"},
-		{Kty: "RSA"}:              {Kty: "RSA", Size: 3072},
-		{Kty: "rsa", Size: 2048}:  {Kty: "RSA", Size: 2048},
+		{}:                             {Kty: "EC", Crv: "P-384"},
+		{Kty: "ec", Crv: "P-256"}:      {Kty: "EC", Crv: "P-256"},
+		{Kty: "RSA"}:                   {Kty: "RSA", Size: 3072},
+		{Kty: "rsa", Size: 2048}:       {Kty: "RSA", Size: 2048},
+		{Kty: "AKP"}:                   {Kty: "AKP", Alg: "ML-DSA-65"},
+		{Kty: "akp", Alg: "ML-DSA-87"}: {Kty: "AKP", Alg: "ML-DSA-87"},
 	}
 	for in, want := range good {
 		if got, err := in.Resolve("P-384"); err != nil || got != want {
 			t.Errorf("Resolve(%+v) = %+v, %v", in, got, err)
 		}
 	}
-	for _, bad := range []KeySpec{{Kty: "OKP"}, {Kty: "EC", Size: 2048}, {Kty: "RSA", Crv: "P-256"}, {Kty: "RSA", Size: 1024}, {Crv: "P-521"}} {
+	for _, bad := range []KeySpec{{Kty: "OKP"}, {Kty: "EC", Size: 2048}, {Kty: "RSA", Crv: "P-256"}, {Kty: "RSA", Size: 1024}, {Crv: "P-521"},
+		{Alg: "ML-DSA-65"}, {Kty: "RSA", Alg: "ML-DSA-44"}, {Kty: "AKP", Alg: "ML-DSA-50"}, {Kty: "AKP", Alg: "65"}, {Kty: "ML-DSA"}, {Kty: "AKP", Crv: "P-256"}, {Kty: "AKP", Size: 2048}} {
 		if _, err := bad.Resolve("P-384"); err == nil {
 			t.Errorf("Resolve(%+v) accepted", bad)
 		}
@@ -95,10 +103,11 @@ func TestKeyDescAndPurpose(t *testing.T) {
 	ec, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	r, _ := rsa.GenerateKey(rand.Reader, 2048)
 	ed, _, _ := ed25519.GenerateKey(rand.Reader)
+	ml, _ := mldsa.GenerateKey(mldsa.MLDSA44())
 	for _, c := range []struct {
 		pub  any
 		want string
-	}{{&ec.PublicKey, "EC P-384"}, {&r.PublicKey, "RSA 2048"}, {ed, "Ed25519"}, {"x", "string"}} {
+	}{{&ec.PublicKey, "EC P-384"}, {&r.PublicKey, "RSA 2048"}, {ed, "Ed25519"}, {ml.PublicKey(), "ML-DSA-44"}, {"x", "string"}} {
 		if got := keyDesc(c.pub); got != c.want {
 			t.Errorf("keyDesc = %q, want %q", got, c.want)
 		}
@@ -202,8 +211,11 @@ func TestIntermediateRefusesBadExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(IntermediateOptions) IntermediateOptions{
-		"subject":     func(o IntermediateOptions) IntermediateOptions { o.Subject = "CN=Other"; return o },
-		"constraints": func(o IntermediateOptions) IntermediateOptions { o.PermittedDNS = []string{"example.test"}; return o },
+		"subject": func(o IntermediateOptions) IntermediateOptions { o.Subject = "CN=Other"; return o },
+		"constraints": func(o IntermediateOptions) IntermediateOptions {
+			o.Constraints.PermittedDNS = []string{"example.test"}
+			return o
+		},
 		"path length": func(o IntermediateOptions) IntermediateOptions { o.PathLen = 1; return o },
 		"secret pair": func(o IntermediateOptions) IntermediateOptions { o.SecretOut = "x"; return o },
 	} {

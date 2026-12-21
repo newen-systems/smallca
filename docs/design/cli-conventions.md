@@ -35,7 +35,7 @@ choice below serves four goals:
 
 | Concept | step | cfssl | openssl | **smallca** |
 |---|---|---|---|---|
-| Key type | `--kty EC\|RSA\|OKP` | `key.algo` in JSON | `-newkey ec\|rsa` | `--kty EC\|RSA` |
+| Key type | `--kty EC\|RSA\|OKP` | `key.algo` in JSON | `-newkey ec\|rsa\|ML-DSA-65` | `--kty EC\|RSA\|AKP` |
 | Curve | `--crv P-256\|P-384\|...` | `key.size` | `-pkeyopt ec_paramgen_curve:` | `--crv P-256\|P-384` |
 | RSA size | `--size 2048` | `key.size` | `-newkey rsa:4096` | `--size 2048\|3072\|4096` |
 | Validity end | `--not-after 24h\|RFC3339` | `expiry` in config | `-days N` | `--not-after 90d\|RFC3339` |
@@ -46,7 +46,7 @@ choice below serves four goals:
 | Path length | `--path-len N` | `max_path_len` in config | `basicConstraints=pathlen:N` | `--path-len N` |
 | Password | `--password-file`, `--ca-password-file` | none (keys in clear) | `-passin file:\|fd:\|stdin` | `--password-file`, `--password-stdin`, `--password-fd` |
 | Unencrypted key | `--no-password --insecure` | always | `-nodes` / `-noenc` | implied (see below) |
-| Overwrite | `--force` | always | always | idempotent (see below) |
+| Overwrite | `--force` | always | always | idempotent; `--force` on leaf commands (see below) |
 | Trust roots | `--roots FILE` | `-ca-bundle` | `-CAfile` | `--roots FILE` |
 | Host check | `--host NAME` | n/a | `-verify_hostname` | `--host NAME` |
 | Output files | positional `CRT KEY` | `cfssljson -bare PREFIX` | `-out`, `-keyout` | `--cert-out`, `--key-out`, `--chain-out`, `--fullchain-out` |
@@ -104,6 +104,7 @@ is named, and named flags can be reported together when missing.
 | Key type | `--kty EC\|RSA` | default EC |
 | Curve | `--crv P-256\|P-384` | default P-384 for CAs, P-256 for leaves |
 | RSA size | `--size 2048\|3072\|4096` | default 3072 |
+| ML-DSA parameter set | `--alg ML-DSA-44\|ML-DSA-65\|ML-DSA-87` | default `ML-DSA-65`, with `--kty AKP` only (RFC 9964) |
 | Validity | `--not-after` | duration or RFC 3339 time, capped at the issuer's expiry |
 | Subject | `--subject` | RFC 2253 DN, or a bare common name |
 | SANs | `--san` | repeatable and comma-separated; IPs detected |
@@ -123,6 +124,10 @@ is named, and named flags can be reported together when missing.
 - `--kty OKP` (Ed25519) and `--crv P-521` are not offered. FreeIPA and several TLS
   stacks reject Ed25519 CA certificates, and the CSR parser accepts P-256 and P-384
   only. A key type smallca can create but its own sign path refuses would be a trap.
+- `--kty AKP --alg ML-DSA-65` where step says `--kty AKP --crv ML-DSA-65`. RFC 9964
+  (ML-DSA for JOSE and COSE) carries the parameter set in `alg`, not `crv`, and smallca
+  follows the standard over another tool's choice. ML-DSA is opt-in: the default stays
+  EC. The CSR parser accepts all three parameter sets, so every ML-DSA key smallca makes can also be signed by `leaf sign`.
 - RSA defaults to 3072 bits, not step's 2048, because these keys sign for years.
 - `--not-after` also accepts `d` (days) and `y` (365-day years) suffixes. CA
   lifetimes are written in years; `87600h` is an error waiting to happen.
@@ -164,10 +169,10 @@ because their consumers (cert-manager, web servers) need them in clear. A flag t
 every invocation must pass protects nothing, so the behaviour is fixed and
 documented instead.
 
-### S5. Idempotency instead of `--force`
+### S5. Idempotency, with `--force` for leaves only
 
-There is no `--force`. step's `--force` means "overwrite without asking"; smallca
-never asks. Instead:
+step's `--force` means "overwrite without asking"; smallca never asks, so it is not
+needed for that. Instead:
 
 - Certificates are re-issued when the request no longer matches what is on disk
   (key, subject, SANs, usages, path length, name constraints), when the issuer
@@ -177,6 +182,10 @@ never asks. Instead:
 - CA keys are never replaced. An existing root is checked and kept. An existing
   intermediate that fails a check is an error; move it aside to re-issue.
 - Leaf keys are reused when present. Delete the key file to rotate it.
+- `leaf create --force` and `leaf sign --force` re-issue the leaf now, for a client
+  that needs a new certificate before its renewal window (added 2026-11-24 at an
+  operator's request). The leaf key is still reused. CA commands have no `--force`:
+  replacing a CA certificate or key must stay a deliberate, manual step.
 - Writes are atomic (temp file, fsync, rename). Keys are mode 0600, certificates 0644.
 
 ### S6. Output
