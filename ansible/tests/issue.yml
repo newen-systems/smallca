@@ -86,9 +86,58 @@
     password: integration-pfx-password
   register: r_convert
 
+- name: Revoke the client leaf, in check mode first
+  newen_systems.smallca.crl_revoke:
+    issuer_cert: "{{ w }}/issuing.crt"
+    cert: "{{ w }}/agent.crt"
+    reason: superseded
+  check_mode: true
+  register: r_revoke_check
+
+- name: Revoke the client leaf
+  newen_systems.smallca.crl_revoke:
+    issuer_cert: "{{ w }}/issuing.crt"
+    cert: "{{ w }}/agent.crt"
+    reason: superseded
+  register: r_revoke
+
+- name: Issuing CA CRL
+  newen_systems.smallca.crl:
+    issuer_cert: "{{ w }}/issuing.crt"
+    issuer_key: "{{ w }}/issuing.key"
+    crl_der_out: "{{ w }}/issuing.crl"
+    next_update: 7d
+    renew_before: 2d
+  register: r_crl
+
+- name: Root CRL, root key passed as content
+  newen_systems.smallca.crl:
+    root_cert: "{{ w }}/root/root.crt"
+    root_key_content: "{{ lookup('ansible.builtin.file', w + '/root/root.key') }}"
+    password: "{{ root_password }}"
+    crl_out: "{{ w }}/root.crl.pem"
+  register: r_root_crl
+
+- name: The revoked client leaf fails verification against the CRL
+  newen_systems.smallca.verify:
+    path: "{{ w }}/agent.crt"
+    roots: "{{ w }}/root/root.crt"
+    chain: "{{ w }}/issuing.crt"
+    crls: ["{{ w }}/issuing.crl", "{{ w }}/root.crl.pem"]
+    fail_on_invalid: false
+  register: r_revoked
+
+- name: Check mode wrote nothing, and the leaf is revoked
+  ansible.builtin.assert:
+    that:
+      - r_revoke_check.changed == (pass == 1)
+      - r_revoked.valid == false
+      - "'revoked' in r_revoked.error"
+      - r_crl.revoked_count == 1
+
 - name: Changed on the first pass, unchanged on the second
   ansible.builtin.assert:
     that: >-
-      [r_root, r_int, r_leaf, r_client, r_csr, r_sign, r_bundle, r_p12, r_convert]
+      [r_root, r_int, r_leaf, r_client, r_csr, r_sign, r_bundle, r_p12, r_convert, r_revoke, r_crl, r_root_crl]
       | map(attribute='changed') | unique == [pass == 1]
-    fail_msg: "pass {{ pass }}: {{ [r_root, r_int, r_leaf, r_client, r_csr, r_sign, r_bundle, r_p12, r_convert] | map(attribute='changed') }}"
+    fail_msg: "pass {{ pass }}: {{ [r_root, r_int, r_leaf, r_client, r_csr, r_sign, r_bundle, r_p12, r_convert, r_revoke, r_crl, r_root_crl] | map(attribute='changed') }}"

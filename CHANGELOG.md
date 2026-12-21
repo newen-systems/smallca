@@ -8,6 +8,22 @@ All notable changes to smallca are listed here. The format follows
 
 ### Added
 
+- Offline revocation with CRLs, no service. `crl revoke` records a serial (by `--cert`,
+  checked against the issuer, or `--serial`) with an RFC 5280 reason in an append-only
+  database beside the issuer. `crl create` signs an X.509 v2 CRL with the root or an
+  intermediate, PEM and/or DER, with an increasing CRL number, and re-signs only when
+  the revoked set changes or `nextUpdate` is within `--renew-before`. ML-DSA issuers work.
+- `--crl-url` on `intermediate create`, `intermediate sign`, `leaf create` and `leaf sign`
+  adds a CRL Distribution Points extension.
+- `certificate verify --crl` checks every certificate in the chain against CRLs, and
+  fails on a revoked certificate or on a missing, expired, wrongly signed or foreign CRL
+  (every CA in the chain needs its CRL, as with OpenSSL's `-crl_check_all`).
+  `crl revoke` and `crl create` lock the database while they update it.
+  `certificate inspect` shows CRL URLs and reads CRL files.
+- Ansible modules `crl_revoke` and `crl`, `crl_url` on the issuing modules and `crls` on
+  `verify`. `docs/howto/revocation.md` covers publishing, scheduling, monitoring and
+  which clients check.
+
 - `--permitted-ip` and `--excluded-ip` (CIDR, repeatable) on `intermediate create` and
   `intermediate sign`, in the same critical name-constraint extension as
   `--permitted-dns`. `certificate inspect` shows permitted and excluded IP ranges. The

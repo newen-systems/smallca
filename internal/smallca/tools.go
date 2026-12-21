@@ -61,16 +61,38 @@ func PurposeEKU(purpose string) ([]x509.ExtKeyUsage, error) {
 	return nil, fmt.Errorf("unsupported --purpose %q, want server, client or both", purpose)
 }
 
-// sameLeaf reports whether old already is the certificate a request asks for.
-func sameLeaf(old, caCert *x509.Certificate, pub crypto.PublicKey, rawSubject []byte, dns []string, ips []net.IP, eku []x509.ExtKeyUsage) bool {
-	return pubEqual(old.PublicKey, pub) && bytes.Equal(old.RawSubject, rawSubject) &&
-		slices.Equal(old.DNSNames, dns) && ipsEqual(old.IPAddresses, ips) &&
-		slices.Equal(old.ExtKeyUsage, eku) && fresh(old, caCert)
+// leafSpec is what a leaf request asks for. rawSubject is DER.
+type leafSpec struct {
+	pub        crypto.PublicKey
+	rawSubject []byte
+	dns        []string
+	ips        []net.IP
+	eku        []x509.ExtKeyUsage
+	crlURLs    []string
 }
 
-// issueLeaf signs an end-entity certificate for pub. rawSubject is DER.
-func issueLeaf(caCert *x509.Certificate, caKey crypto.Signer, pub crypto.PublicKey, rawSubject []byte,
-	dns []string, ips []net.IP, eku []x509.ExtKeyUsage, validity time.Duration) (*x509.Certificate, error) {
+// keptCRLURLs is the CRL distribution points to issue with: the requested ones,
+// or, when --crl-url is omitted, those of the certificate already at certOut,
+// so a re-run or renewal that leaves the flag out never drops them.
+func keptCRLURLs(requested []string, certOut string) []string {
+	if len(requested) > 0 {
+		return requested
+	}
+	if old, err := readCert(certOut); err == nil {
+		return old.CRLDistributionPoints
+	}
+	return nil
+}
+
+// sameLeaf reports whether old already is the certificate a request asks for.
+func sameLeaf(old, caCert *x509.Certificate, s leafSpec) bool {
+	return pubEqual(old.PublicKey, s.pub) && bytes.Equal(old.RawSubject, s.rawSubject) &&
+		slices.Equal(old.DNSNames, s.dns) && ipsEqual(old.IPAddresses, s.ips) &&
+		slices.Equal(old.ExtKeyUsage, s.eku) && slices.Equal(old.CRLDistributionPoints, s.crlURLs) && fresh(old, caCert)
+}
+
+// issueLeaf signs an end-entity certificate for s.pub.
+func issueLeaf(caCert *x509.Certificate, caKey crypto.Signer, s leafSpec, validity time.Duration) (*x509.Certificate, error) {
 	notAfter, err := childNotAfter(caCert, validity)
 	if err != nil {
 		return nil, err
@@ -80,21 +102,22 @@ func issueLeaf(caCert *x509.Certificate, caKey crypto.Signer, pub crypto.PublicK
 		return nil, err
 	}
 	ku := x509.KeyUsageDigitalSignature
-	if _, ok := pub.(*rsa.PublicKey); ok {
+	if _, ok := s.pub.(*rsa.PublicKey); ok {
 		ku |= x509.KeyUsageKeyEncipherment
 	}
 	tpl := &x509.Certificate{
 		SerialNumber:          serial,
-		RawSubject:            rawSubject,
-		DNSNames:              dns,
-		IPAddresses:           ips,
+		RawSubject:            s.rawSubject,
+		DNSNames:              s.dns,
+		IPAddresses:           s.ips,
 		NotBefore:             now().Add(-backdate),
 		NotAfter:              notAfter,
 		BasicConstraintsValid: true,
 		KeyUsage:              ku,
-		ExtKeyUsage:           eku,
+		ExtKeyUsage:           s.eku,
+		CRLDistributionPoints: s.crlURLs,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tpl, caCert, pub, caKey)
+	der, err := x509.CreateCertificate(rand.Reader, tpl, caCert, s.pub, caKey)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +138,8 @@ type LeafSignOptions struct {
 	FullchainOut string
 	Validity     time.Duration
 	Purpose      string
-	Force        bool // re-issue even when the existing certificate would be kept
+	Force        bool     // re-issue even when the existing certificate would be kept
+	CRLURLs      []string // CRL distribution points
 }
 
 // LeafSign signs an end-entity CSR generated elsewhere (an appliance, a Java
@@ -149,9 +173,10 @@ func LeafSign(o LeafSignOptions) (*LeafResult, error) {
 		return nil, err
 	}
 	var cert *x509.Certificate
-	if old, err := readCert(o.CertOut); !o.Force && err == nil && sameLeaf(old, caCert, csr.PublicKey, csr.RawSubject, dns, ips, eku) {
+	spec := leafSpec{pub: csr.PublicKey, rawSubject: csr.RawSubject, dns: dns, ips: ips, eku: eku, crlURLs: keptCRLURLs(o.CRLURLs, o.CertOut)}
+	if old, err := readCert(o.CertOut); !o.Force && err == nil && sameLeaf(old, caCert, spec) {
 		cert = old
-	} else if cert, err = issueLeaf(caCert, caKey, csr.PublicKey, csr.RawSubject, dns, ips, eku, o.Validity); err != nil {
+	} else if cert, err = issueLeaf(caCert, caKey, spec, o.Validity); err != nil {
 		return nil, err
 	}
 	res := &LeafResult{Cert: o.CertOut, Chain: o.ChainOut, Fullchain: o.FullchainOut}

@@ -44,6 +44,7 @@ type CertView struct {
 	URIs           []string `json:"uris,omitempty"`
 	PermittedDNS   []string `json:"permitted_dns,omitempty"`
 	ExcludedDNS    []string `json:"excluded_dns,omitempty"`
+	CRLURLs        []string `json:"crl_urls,omitempty"`
 	PermittedIP    []string `json:"permitted_ip,omitempty"`
 	ExcludedIP     []string `json:"excluded_ip,omitempty"`
 	SubjectKeyID   string   `json:"subject_key_id,omitempty"`
@@ -65,10 +66,11 @@ type CSRView struct {
 }
 
 // InspectResult is the JSON output of certificate inspect: either the
-// certificates in the file, in order, or one CSR.
+// certificates in the file, in order, one CSR, or one CRL.
 type InspectResult struct {
 	Certificates []CertView `json:"certificates,omitempty"`
 	CSR          *CSRView   `json:"csr,omitempty"`
+	CRL          *CRLView   `json:"crl,omitempty"`
 }
 
 // Inspect decodes data as certificates (PEM bundle, DER or PKCS#7) or, failing
@@ -93,13 +95,16 @@ func Inspect(data []byte) (*InspectResult, error) {
 	if strings.Contains(string(data), "PRIVATE KEY-----") {
 		return nil, errors.New("input is a private key; smallca does not print keys")
 	}
+	if crl, err := ParseCRL(data); err == nil {
+		return &InspectResult{CRL: viewCRL(crl)}, nil
+	}
 	der, err := certfmt.DecodeCSR(data)
 	if err != nil {
-		return nil, errors.New("input is neither a certificate nor a CSR (PEM, DER or PKCS#7)")
+		return nil, errors.New("input is not a certificate, CSR or CRL (PEM, DER or PKCS#7)")
 	}
 	csr, err := x509.ParseCertificateRequest(der)
 	if err != nil {
-		return nil, errors.New("input is neither a certificate nor a CSR (PEM, DER or PKCS#7)")
+		return nil, errors.New("input is not a certificate, CSR or CRL (PEM, DER or PKCS#7)")
 	}
 	sum := sha256.Sum256(csr.Raw)
 	v := &CSRView{
@@ -146,6 +151,7 @@ func viewCert(c *x509.Certificate) CertView {
 		Emails:         c.EmailAddresses,
 		PermittedDNS:   c.PermittedDNSDomains,
 		ExcludedDNS:    c.ExcludedDNSDomains,
+		CRLURLs:        c.CRLDistributionPoints,
 		PermittedIP:    ipStrings(c.PermittedIPRanges),
 		ExcludedIP:     ipStrings(c.ExcludedIPRanges),
 		SubjectKeyID:   colonHex(c.SubjectKeyId),
@@ -279,11 +285,25 @@ func readInput(path string, stdin io.Reader) ([]byte, error) {
 
 // writeInspectText prints res as aligned "Label: value" lines.
 func writeInspectText(w io.Writer, res *InspectResult) {
-	line := func(label, value string) {
+	if res.CRL != nil {
+		writeCRLText(w, res.CRL)
+		return
+	}
+	writeCertText(w, res)
+}
+
+// textLine returns the "Label: value" printer of writeInspectText.
+func textLine(w io.Writer) func(label, value string) {
+	return func(label, value string) {
 		if value != "" {
 			fmt.Fprintf(w, "  %-16s %s\n", label+":", value)
 		}
 	}
+}
+
+// writeCertText prints the certificates or the CSR of res.
+func writeCertText(w io.Writer, res *InspectResult) {
+	line := textLine(w)
 	list := func(v []string) string { return strings.Join(v, ", ") }
 	if res.CSR != nil {
 		r := res.CSR
@@ -333,10 +353,30 @@ func writeInspectText(w io.Writer, res *InspectResult) {
 		line("URIs", list(c.URIs))
 		line("Permitted DNS", list(c.PermittedDNS))
 		line("Excluded DNS", list(c.ExcludedDNS))
+		line("CRL URLs", list(c.CRLURLs))
 		line("Permitted IP", list(c.PermittedIP))
 		line("Excluded IP", list(c.ExcludedIP))
 		line("Subject key ID", c.SubjectKeyID)
 		line("Authority key ID", c.AuthorityKeyID)
 		line("SHA-256", c.Fingerprint)
+	}
+}
+
+// writeCRLText prints a CRL view.
+func writeCRLText(w io.Writer, r *CRLView) {
+	line := textLine(w)
+	fmt.Fprintln(w, "Certificate revocation list")
+	line("Issuer", r.Issuer)
+	line("CRL number", r.Number)
+	state := "current"
+	if r.Expired {
+		state = "EXPIRED"
+	}
+	line("Updates", fmt.Sprintf("%s, next %s (%s)", r.ThisUpdate, r.NextUpdate, state))
+	line("Signature", r.Signature)
+	line("Authority key ID", r.AuthorityKeyID)
+	line("Revoked", fmt.Sprint(len(r.Revoked)))
+	for _, e := range r.Revoked {
+		fmt.Fprintf(w, "    %s  %s  %s\n", e.Serial, e.RevokedAt, e.Reason)
 	}
 }

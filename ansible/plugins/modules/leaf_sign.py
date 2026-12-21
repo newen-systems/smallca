@@ -58,6 +58,10 @@ options:
       The task then reports changed on every run, so set it for a one-off re-issue, not permanently.
     type: bool
     default: false
+  crl_url:
+    description: CRL distribution point URLs (http or https) written into the certificate.
+    type: list
+    elements: str
   smallca_path:
     description: Path to the smallca binary, or a name looked up in PATH.
     type: path
@@ -168,6 +172,10 @@ ARGUMENT_SPEC = {
         'type': 'bool',
         'default': False,
     },
+    'crl_url': {
+        'type': 'list',
+        'elements': 'str',
+    },
     'smallca_path': {
         'type': 'path',
         'default': 'smallca',
@@ -185,6 +193,7 @@ FLAGS = [
     ('fullchain_out', '--fullchain-out', 'str'),
     ('not_after', '--not-after', 'str'),
     ('force', '--force', 'bool'),
+    ('crl_url', '--crl-url', 'list'),
 ]
 
 
@@ -194,6 +203,7 @@ def main():
         supports_check_mode=True,
         mutually_exclusive=[],
         required_one_of=[],
+        required_together=[],
     )
     argv = ['leaf', 'sign'] + flags(module.params, FLAGS)
     stdin = None

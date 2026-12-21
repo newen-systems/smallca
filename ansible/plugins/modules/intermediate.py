@@ -107,6 +107,10 @@ options:
       of excluding them all.
     type: bool
     default: false
+  crl_url:
+    description: CRL distribution point URLs (http or https) written into the certificate.
+    type: list
+    elements: str
   k8s_secret_out:
     description: Also write a kubernetes.io/tls Secret manifest here, mode 0600.
     type: path
@@ -282,6 +286,10 @@ ARGUMENT_SPEC = {
         'type': 'bool',
         'default': False,
     },
+    'crl_url': {
+        'type': 'list',
+        'elements': 'str',
+    },
     'k8s_secret_out': {
         'type': 'path',
     },
@@ -314,6 +322,7 @@ FLAGS = [
     ('permitted_ip', '--permitted-ip', 'list'),
     ('excluded_ip', '--excluded-ip', 'list'),
     ('allow_any_ip', '--allow-any-ip', 'bool'),
+    ('crl_url', '--crl-url', 'list'),
     ('k8s_secret_out', '--k8s-secret-out', 'str'),
     ('k8s_secret_name', '--k8s-secret-name', 'str'),
     ('k8s_secret_namespace', '--k8s-secret-namespace', 'str'),
@@ -324,8 +333,12 @@ def main():
     module = AnsibleModule(
         argument_spec=ARGUMENT_SPEC,
         supports_check_mode=True,
-        mutually_exclusive=[['root_dir', 'root_cert'], ['root_key', 'root_key_content']],
+        mutually_exclusive=[
+            ('root_dir', 'root_cert'),
+            ('root_key', 'root_key_content'),
+        ],
         required_one_of=[],
+        required_together=[],
     )
     argv = ['intermediate', 'create'] + flags(module.params, FLAGS)
     stdin = None

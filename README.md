@@ -23,6 +23,7 @@ smallca intermediate sign --root-dir ./ca --csr ipa.csr --cert-out ipa.crt --cha
 | Put certificates into one ordered chain | `smallca certificate bundle` |
 | Convert, split or repackage PEM, DER, P7B, PFX (PKCS#12) and Java trust stores | `smallca certificate convert` |
 | Check two mTLS peers trust each other, offline or live | `smallca mtls verify` |
+| Revoke a certificate and publish a signed CRL file | `smallca crl revoke`, `smallca crl create` |
 
 For Ansible, the `newen_systems.smallca` collection in `ansible/` wraps every command as a
 native module (`newen_systems.smallca.leaf`, `.verify`, `.mtls_verify`, ...), with check
@@ -171,8 +172,9 @@ stay EC and RSA, because few clients accept ML-DSA yet. See `docs/howto/post-qua
 
 ## Out of scope
 
-- Revocation (CRL, OCSP), ACME and any network service. For ACME, pair smallca with
-  step-ca: `docs/howto/step-ca-pairing.md`. Without ACME, use cert-manager's CA Issuer
+- OCSP, ACME and any network service. Revocation is offline CRL files only
+  (`docs/howto/revocation.md`). For ACME, pair smallca with step-ca:
+  `docs/howto/step-ca-pairing.md`. Without ACME, use cert-manager's CA Issuer
   (`docs/howto/cert-manager-ca-issuer.md`) or `leaf create` from a timer.
 - Talking to secret managers itself: their own CLIs fetch the key and smallca reads the pipe.
 - Hardware keys (PKCS#11, KMS).

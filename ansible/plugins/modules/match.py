@@ -109,6 +109,7 @@ def main():
         supports_check_mode=True,
         mutually_exclusive=[],
         required_one_of=[],
+        required_together=[],
     )
     argv = ['certificate', 'match'] + flags(module.params, FLAGS)
     stdin = None

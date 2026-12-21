@@ -47,11 +47,19 @@ certificate and key you name, as the client would.
 - **Clear intermediate and leaf keys.** These are written unencrypted (mode 0600)
   because their consumers need them in clear. Protect them with file permissions,
   encryption at rest or your secret manager.
-- **Revocation.** smallca publishes no CRL or OCSP. Limit exposure with short leaf
-  and intermediate lifetimes and critical name constraints (`--permitted-dns`, which
-  also excludes every IP address unless you pass `--permitted-ip` or `--allow-any-ip`).
-  URI and email names are not constrained. For an online issuer, see
+- **Revocation.** Revocation is offline CRLs only: `crl revoke` records a serial,
+  `crl create` signs a CRL you publish as a static file. There is no OCSP. A CRL
+  protects only clients that check it (Windows, servers set up for mTLS CRL checks,
+  OpenSSL with `-crl_check_all`, `certificate verify --crl`); browsers, Go and curl do
+  not check by default. An expired CRL makes checking clients reject everything, so
+  re-sign it on a schedule (`docs/howto/revocation.md`). Also limit exposure with short
+  leaf and intermediate lifetimes and critical name constraints (`--permitted-dns`,
+  which also excludes every IP address unless you pass `--permitted-ip` or
+  `--allow-any-ip`). URI and email names are not constrained. For an online issuer, see
   `docs/howto/step-ca-pairing.md`.
+- **The revocation database.** `<issuer>.crl-db.json` is not secret, but losing it
+  un-revokes on the next `crl create`. Back it up with the CA, and do not let it be
+  edited by anyone who should not revoke.
 - **Weak passwords.** Any non-empty password up to 4096 bytes is accepted. Use a long
   random one.
 
