@@ -154,8 +154,13 @@ def main():
     module = AnsibleModule(
         argument_spec=ARGUMENT_SPEC,
         supports_check_mode=True,
-        mutually_exclusive=[['path', 'url']],
-        required_one_of=[['path', 'url'], ['roots', 'min_remaining']],
+        mutually_exclusive=[
+            ('path', 'url'),
+        ],
+        required_one_of=[
+            ('path', 'url'),
+            ('roots', 'min_remaining'),
+        ],
         required_together=[],
     )
     argv = ['certificate', 'verify'] + flags(module.params, FLAGS)

@@ -149,8 +149,14 @@ def main():
     module = AnsibleModule(
         argument_spec=ARGUMENT_SPEC,
         supports_check_mode=True,
-        mutually_exclusive=[['root_dir', 'issuer_cert'], ['serial', 'cert']],
-        required_one_of=[['root_dir', 'issuer_cert'], ['serial', 'cert']],
+        mutually_exclusive=[
+            ('root_dir', 'issuer_cert'),
+            ('serial', 'cert'),
+        ],
+        required_one_of=[
+            ('root_dir', 'issuer_cert'),
+            ('serial', 'cert'),
+        ],
         required_together=[],
     )
     argv = ['crl', 'revoke'] + flags(module.params, FLAGS)

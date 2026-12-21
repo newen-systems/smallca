@@ -90,8 +90,12 @@ def main():
     module = AnsibleModule(
         argument_spec=ARGUMENT_SPEC,
         supports_check_mode=True,
-        mutually_exclusive=[['path', 'url']],
-        required_one_of=[['path', 'url']],
+        mutually_exclusive=[
+            ('path', 'url'),
+        ],
+        required_one_of=[
+            ('path', 'url'),
+        ],
         required_together=[],
     )
     argv = ['certificate', 'inspect', '--json'] + flags(module.params, FLAGS)

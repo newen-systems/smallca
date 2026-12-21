@@ -187,9 +187,21 @@ def main():
     module = AnsibleModule(
         argument_spec=ARGUMENT_SPEC,
         supports_check_mode=True,
-        mutually_exclusive=[['root_dir', 'root_cert'], ['root_key', 'root_key_content'], ['root_dir', 'issuer_cert'], ['root_cert', 'issuer_cert'], ['root_key', 'issuer_cert'], ['root_key_content', 'issuer_cert'], ['password', 'issuer_cert']],
-        required_one_of=[['crl_out', 'crl_der_out']],
-        required_together=[['issuer_cert', 'issuer_key']],
+        mutually_exclusive=[
+            ('root_dir', 'root_cert'),
+            ('root_key', 'root_key_content'),
+            ('root_dir', 'issuer_cert'),
+            ('root_cert', 'issuer_cert'),
+            ('root_key', 'issuer_cert'),
+            ('root_key_content', 'issuer_cert'),
+            ('password', 'issuer_cert'),
+        ],
+        required_one_of=[
+            ('crl_out', 'crl_der_out'),
+        ],
+        required_together=[
+            ('issuer_cert', 'issuer_key'),
+        ],
     )
     argv = ['crl', 'create'] + flags(module.params, FLAGS)
     stdin = None

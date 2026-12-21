@@ -245,7 +245,10 @@ def main():
     module = AnsibleModule(
         argument_spec=ARGUMENT_SPEC,
         supports_check_mode=True,
-        mutually_exclusive=[['root_dir', 'root_cert'], ['root_key', 'root_key_content']],
+        mutually_exclusive=[
+            ('root_dir', 'root_cert'),
+            ('root_key', 'root_key_content'),
+        ],
         required_one_of=[],
         required_together=[],
     )
