@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	go.step.sm/crypto v0.92.0
-	software.sslmate.com/src/go-pkcs12 v0.7.4
+	software.sslmate.com/src/go-pkcs12 v0.8.0
 )
 
 require (
